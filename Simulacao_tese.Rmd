@@ -1,0 +1,1732 @@
+---
+title: "Código simulacao tese mestrado"
+author: "Vitor Hugo Vieira de Lima"
+date: "2025-06-26"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+	echo = TRUE,
+	message = FALSE,
+	warning = FALSE
+)
+```
+
+
+# Pacotes
+
+```{r message=FALSE, warning=FALSE}
+
+pacotes <- c("survival", "segmented", "survminer", "KMsurv", "gridExtra", "flexsurv", "tidyverse", 'patchwork', 'coxme', 'rlang', "DT", "grid")
+
+# ggfortify, , Epi,  gnm, cmprsk, mstate, flexsurv, splines, epitools, eha, shiny, ctqr, scales, plotly
+
+for(pacote in pacotes){
+  if(!require(pacote, character.only = TRUE)){
+    install.packages(pacote,)
+    require(pacote, character.only = TRUE)
+  }
+}
+
+options(OutDec = ",")
+
+```
+
+# Simulação {.tabset}
+
+## Funções de simulação
+
+```{r}
+
+Simula_T <- function(n = 1000, semente = NULL, max_censura = 1, c = 1,
+                     inf_x = 0, sup_x = 10, b_0 = 1, b_1 = -1, ponto_troca = 5,
+                     a_1 = 1, a_2 = 1) {
+  
+  # Função que simula n tempos observados com base no método da inversão da função de probabilidade acumulada
+  # - Os tempos de censura tem uma distribuição uniforme(o, max_censura)
+  # - O tempo de falha tem uma distribuição determinada pela taxa de falha: c * exp(a_1* X1 + a_2 * X2 + b_0 * X + b_1 * (X - ponto_troca) * (X > ponto_troca))
+  # - A covariável X1 é determinada por uma Normal(0,1)
+  # - A covariável X2 é determinada por uma Bernoulli(0.5)
+  # - A covariável X é determinada por uma uniforme(inf_x, max_x)
+  # - O parâmetro semente controla a aleatoriedade do modelo
+
+  if (!is.null(semente)){  
+    set.seed(semente)
+  }
+  
+  calcula_alpha <- function(X1,X2,X) {c * exp(a_1*X1 + a_2*X2 + b_0*X + b_1*(X - ponto_troca)*(X > ponto_troca)) } # Calcula a taxa de falha com base o valor de X1, X2, X
+  
+  X1 <- rnorm(n) # gera os valores para o covariável X1
+  X2 <- rbinom(n,1,0.5) # gera os valores para o covariável X1
+  X <- runif(n, inf_x, sup_x) # gera os valores para o covariável X
+  U <- runif(n) # Gera os valores da uniforme
+  
+  T_real <- -log(U) / calcula_alpha(X1, X2, X) # Calcula o tempo de falha
+  T_cens <- runif(n, min = 0, max = max_censura) # Calcula o tempo de censura
+  T_obs <- pmin(T_real, T_cens) # Calcula o tempo observado
+  delta <- as.integer(T_real <= T_cens) # Calcula o indicador de falha
+  
+  return(data.frame(X1 = X1, X2 = X2, X = X, Tempo = T_obs, delta = delta)) # retorna o valor das covariáveis, o tempo observado e o indicador de falha
+}
+
+encontra_umax <- function(n = 1000, semente = NULL, c = 1,
+                          inf_x = 0, sup_x = 10, b_0 = 1, b_1 = -1, ponto_troca = 5,
+                          a_1 = 1, a_2 = 1,
+                          taxa_censura_desejada = 0.3, tol = 0.001, max_iter = 100) {
+  
+  # Função que com base em uma variável T, obtida por meio da taxa de falha: c * exp(a_1*X1 + a_2*X2 + b_0 * X + b_1 * (X - ponto_troca) * (X > ponto_troca))
+  # - Encontra o máximo de uma variável U (uniforme(0,max)) de modo que a probabilidade de T>U seja igual a taxa_censura_desejada
+  # - A covariável X1 é determinada por uma Normal(0,1)
+  # - A covariável X2 é determinada por uma Bernoulli(0.5)
+  # - A covariável X é determinada por uma uniforme(inf_x, max_x)
+  # - ponto de troca determina o momento em que a relação de X com a variável T sofre uma alteração
+  # - A tolerancia para o valor obtido é igual a tol e o processo para após max_iter iterações
+  # - A aleatoriedade do modelo é determinada por semente
+  
+  if (!is.null(semente)){  
+    set.seed(semente)
+  }
+  
+  calcula_alpha <- function(X1, X2, X) { c * exp(a_1*X1 + a_2*X2 + b_0*X + b_1*(X - ponto_troca)*(X > ponto_troca)) } # Calcula a taxa de falha com base o valor de X1, X2 e X
+  
+  X1 <- rnorm(n) # gera os valores para o covariável X1
+  X2 <- rbinom(n, 1, 0.5) # gera os valores para o covariável X1
+  X <- runif(n, inf_x, sup_x) # gera os valores para o covariável X
+  U <- runif(n) # Gera os valores da uniforme
+  
+  T_falha <- -log(runif(n)) / calcula_alpha(X1, X2, X) # Calcula o tempo de falha
+  
+  # Inicializar limites da busca do máximo
+  u_inf <- 0
+  u_sup <- max(T_falha) * 20
+  
+  iter <- 0
+  erro <- 1
+  
+  while (erro > tol && iter < max_iter) {
+    iter <- iter + 1
+    u_med <- (u_inf + u_sup) / 2
+    
+    # Simular censura uniforme e calcular taxa censura observada
+    C <- runif(n, 0, u_med)
+    delta <- as.integer(T_falha <= C)
+    taxa_censura_obs <- mean(delta == 0)
+    erro <- abs(taxa_censura_obs - taxa_censura_desejada)
+    
+    # Atualizar limites
+    if (taxa_censura_obs < taxa_censura_desejada) {
+      u_sup <- u_med
+    } else {
+      u_inf <- u_med
+    }
+  }
+  
+  # Retorna apenas o valor de u_med
+  return(u_med)
+}
+
+ajusta_modelo_segmentado <- function(n = 500, semente = NULL, max_censura = 1, c = 1,
+                     inf_x = 0, sup_x = 10, b_0 = 1, b_1 = -1, ponto_troca = 5,
+                     a_1 = 1, a_2 = 1) {
+  
+  # Função que simula os modelos com ponto de troca com base nos valores da função Simula_T 
+  
+  if (!is.null(semente)){  
+    set.seed(semente)
+  }
+  
+  dados <- Simula_T(n = n, semente = semente, max_censura = max_censura, c = c,
+                    inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                    a_1 = a_1, a_2 = a_2)
+  
+  fit <- coxph(Surv(Tempo, delta) ~ X1 + X2 + X, data = dados)
+  
+  # Coeficientes considerando o modelo de Cox padrão
+  
+  cox_a1 <- coef(fit)["X1"]
+  LI_cox_a1 <- confint(fit)["X1",1]
+  LS_cox_a1 <- confint(fit)["X1",2]
+  
+  cox_a2 <- coef(fit)["X2"]
+  LI_cox_a2 <- confint(fit)["X2",1]
+  LS_cox_a2 <- confint(fit)["X2",2]
+  
+  cox_b <- coef(fit)["X"]
+  LI_cox_b <- confint(fit)["X",1]
+  LS_cox_b <- confint(fit)["X",2]
+  
+  
+  # Coeficientes considerando o modelo de cox segmentado
+  
+  psi_0 <- runif(1, ponto_troca-0.25, ponto_troca+0.25) # ponto de troca
+  
+  fit_segmented <- suppressWarnings(segmented(fit, seg.Z = ~X, psi = psi_0)) # modelo
+  
+  a1 <- coef(fit_segmented)["X1"]
+  LI_a1 <- confint(fit_segmented)["X1",1]
+  LS_a1 <- confint(fit_segmented)["X1",2]
+  
+  a2 <- coef(fit_segmented)["X2"]
+  LI_a2 <- confint(fit_segmented)["X2",1]
+  LS_a2 <- confint(fit_segmented)["X2",2]
+  
+  psi_final <- fit_segmented$psi[, "Est."]
+  LI_psi <- confint.segmented(fit_segmented)["psi1.X",2]
+  LS_psi <- confint.segmented(fit_segmented)["psi1.X",3]
+  
+  b0 <- coef(fit_segmented)["X"]
+  LI_b0 <- confint(fit_segmented)["X",1]
+  LS_b0 <- confint(fit_segmented)["X",2]
+  
+  b1 <- coef(fit_segmented)["U1.X"]
+  LI_b1 <- confint(fit_segmented)["U1.X",1]
+  LS_b1 <- confint(fit_segmented)["U1.X",2]
+
+  return(data.frame(tempo_minimo = min(dados$Tempo), tempo_medio = mean(dados$Tempo), tempo_maximo = max(dados$Tempo),
+                    censura = mean(dados$delta), AIC_Cox = AIC(fit), AIC_segmentado = AIC(fit_segmented),
+                    cox_a1 = cox_a1, LI_cox_a1 = LI_cox_a1, LS_cox_a1 = LS_cox_a1,
+                    cox_a2 = cox_a2, LI_cox_a2 = LI_cox_a2, LS_cox_a2 = LS_cox_a2,
+                    cox_b = cox_b, LI_cox_b = LI_cox_b, LS_cox_b = LS_cox_b,
+                    a1 = a1, LI_a1 = LI_a1, LS_a1 = LS_a1,
+                    a2 = a2, LI_a2 = LI_a2, LS_a2 = LS_a2,
+                    psi = psi_final, LI_psi = LI_psi, LS_psi = LS_psi,
+                    b0 = b0, LI_b0 = LI_b0, LS_b0 = LS_b0,
+                    b1 = b1, LI_b1 = LI_b1, LS_b1 = LS_b1))
+}
+
+
+calcula_metricas <- function(estimativas, verdadeiro, LI, LS) {
+  
+  cobertura <- mean(verdadeiro >= LI & verdadeiro <= LS)
+  
+  tibble(
+    Valor_Verdadeiro = verdadeiro,
+    Estimado = round(mean(estimativas),4),
+    DP = round(sd(estimativas),4),
+    Vies = round(mean(estimativas) - verdadeiro,4),
+    EQM = round(mean((estimativas - verdadeiro)^2),4),
+    Cobertura = round(cobertura * 100,1)
+  )
+}
+
+gera_tabela <- function(df, verdadeiros) {
+  
+  nomes_parametros <- names(verdadeiros)
+  
+  metricas <- lapply(nomes_parametros, function(nome) {
+    calcula_metricas(
+      estimativas = df[[nome]],
+      verdadeiro = verdadeiros[[nome]],
+      LI = df[[paste0("LI_", nome)]],
+      LS = df[[paste0("LS_", nome)]]
+    )
+  })
+  
+  tabela <- dplyr::bind_rows(metricas)
+  cbind(parametros = nomes_parametros, tabela)
+}
+
+
+cria_histograma <- function(df, var, binwidth = 0.01, nome_x = "Variável", 
+                            lim_inf = -5, lim_sup = 5, titulo = NULL, verdadeiro = 5) {
+  ggplot(df, aes(x = {{var}})) +
+    geom_histogram(aes(y = ..density..), 
+                   fill = "darkgray", color = "darkgray", 
+                   binwidth = binwidth, alpha = 0.6) +
+    geom_vline(xintercept = verdadeiro, 
+               linetype = "dashed", color = "red") +
+    scale_x_continuous(limits = c(lim_inf, lim_sup)) +
+    ggtitle(titulo) +
+    labs(x = nome_x , y = "Densidade") +
+    theme_minimal() +
+    theme(
+      plot.title = element_text(hjust = 0, face = "bold.italic", size = 14),   # título
+      axis.title.x = element_text(size = 13),              # rótulo eixo X
+      axis.title.y = element_text(size = 13),              # rótulo eixo Y
+      axis.text.x = element_text(size = 11),                              # texto dos ticks X
+      axis.text.y = element_text(size = 11)                               # texto dos ticks Y
+    )
+}
+```
+
+
+## Variação na quantidade de observações {.tabset}
+
+Vamos simular a variação na quantidade de observações mantendo a taxa de censura em torno de 30%, valor presente no estudo 
+
+### Código
+
+```{r eval=FALSE, include=FALSE}
+
+n_sim <- 1000 # Número de simulações
+inf_x = 0 # minimo de X
+sup_x = 10 # máximo de X
+a_1 = 1 # Coeficiente covariável continua
+a_2 = 1 # Coeficiente covariável discreta
+ponto_troca = 5 # ponto de troca
+b_0 = -1 # coeficiente antes do ponto de troca
+b_1 = 1 # coeficiente após o ponto de troca
+censura_desejada <- 0.2 # censura desejada
+
+set.seed(1) # Fixando semente
+seeds <- sample(1:1e6, size = n_sim) # gerando sementes aleatórias 
+
+
+# Qtd de obs 100 ----------------------------
+
+# Encontrando max para censura
+
+n_observ <- 100 # Número de observações
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_observacao100 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_observacao100$censura), "\n")
+
+# Qtd de obs 500 ----------------------------
+
+set.seed(2) # Fixando semente
+seeds <- sample(1:1e6, size = n_sim)
+n_observ <- 500 # Número de observações
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_observacao500 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_observacao500$censura), "\n")
+
+# Qtd de obs 1000 ----------------------------
+
+set.seed(3) # FIxando semente
+seeds <- sample(1:1e6, size = n_sim)
+n_observ <- 1000 # Número de observações
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_observacao1000 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_observacao1000$censura), "\n")
+
+```
+```{r}
+# 100 obs ----
+
+#readr::write_csv(resultados_observacao100, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario1_100obs.csv")
+
+resultados_observacao100 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario1_100obs.csv")
+
+# 500 obs ----
+
+#readr::write_csv(resultados_observacao500, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario2_500obs.csv")
+
+resultados_observacao500 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario2_500obs.csv")
+
+# 1000 obs ----
+
+
+#readr::write_csv(resultados_observacao1000, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario3_1000obs.csv")
+
+resultados_observacao1000 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario3_1000obs.csv")
+
+```
+
+
+```{r}
+df_lims <- bind_rows(resultados_observacao100,resultados_observacao500, resultados_observacao1000)
+
+liminf_a1 <- (min(df_lims$a1)%/%0.25 )*0.25
+liminf_a2 <- (min(df_lims$a2)%/%0.25 )*0.25
+liminf_psi <- (min(df_lims$psi)%/%0.25 )*0.25
+liminf_b0 <- (min(df_lims$b0)%/%0.25 )*0.25
+liminf_b1 <- (min(df_lims$b1)%/%0.25 )*0.25
+
+limsup_a1 <- (max(df_lims$a1)%/%0.25 + 1 )*0.25
+limsup_a2 <- (max(df_lims$a2)%/%0.25 + 1 )*0.25
+limsup_psi <- (max(df_lims$psi)%/%0.25 + 1 )*0.25
+limsup_b0 <- (max(df_lims$b0)%/%0.25 + 1 )*0.25
+limsup_b1 <- (max(df_lims$b1)%/%0.25 + 1 )*0.25
+
+```
+
+#### Análises qtd obs 100
+
+```{r}
+
+df <- resultados_observacao100
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 5, b0 = -1, b1 = 1)
+
+tabela_obs100 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 1: Qtd. obs = 100"
+
+plot_obs100_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_obs100_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_obs100_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 5)
+plot_obs100_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_obs100_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+
+```
+
+#### Análises qtd obs 500
+
+```{r}
+
+df <- resultados_observacao500
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 5, b0 = -1, b1 = 1)
+
+tabela_obs500 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 2: Qtd. obs = 500"
+
+plot_obs500_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_obs500_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_obs500_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 5)
+plot_obs500_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_obs500_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+
+```
+
+
+#### Análises qtd obs 1000
+
+```{r}
+
+df <- resultados_observacao1000
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 5, b0 = -1, b1 = 1)
+
+tabela_obs1000 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 3: Qtd. obs = 1000"
+
+plot_obs1000_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_obs1000_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_obs1000_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 5)
+plot_obs1000_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_obs1000_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+```
+
+### Tabelas
+
+```{r fig.width=6, fig.height=10}
+tabela_obs100
+tabela_obs500
+tabela_obs1000
+
+tabela_completa_obs <- bind_rows(n_100 = tabela_obs100, n_500 = tabela_obs500, n_1000 = tabela_obs1000, .id = "Cenário")
+tabela_completa_obs %>%
+  datatable(options = list( pageLength = 20,
+                            columnDefs = list(list(className = 'dt-center',
+                                                   targets = "_all"))))
+
+```
+
+### Gráficos
+
+```{r fig.width=10, fig.height=12}
+
+plota_titulo <- function(titulo){
+  wrap_elements(textGrob(titulo, x = 0, hjust = 0, gp = gpar(fontface = "bold.italic", fontsize = 14)))
+}
+
+titulo1 <- plota_titulo("Cenário 1: Qtd. obs = 100")
+titulo2 <- plota_titulo("Cenário 2: Qtd. obs = 500")
+titulo3 <- plota_titulo("Cenário 3: Qtd. obs = 1000")
+
+plot_obs_as <- titulo1 / ((plot_obs100_a1 + ggtitle(NULL)) | (plot_obs100_a2 + ggtitle(NULL))) /
+               titulo2 / ((plot_obs500_a1 + ggtitle(NULL)) | (plot_obs500_a2 + ggtitle(NULL))) /
+               titulo3 / ((plot_obs1000_a1 + ggtitle(NULL)) | (plot_obs1000_a2 + ggtitle(NULL))) +
+               plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_obs_as.pdf", plot = plot_obs_as, width = 10, height = 12, dpi = 300)
+
+plot_obs_as
+```
+
+```{r fig.width=10, fig.height=12}
+titulo1 <- plota_titulo("Cenário 1: Qtd. obs = 100")
+titulo2 <- plota_titulo("Cenário 2: Qtd. obs = 500")
+titulo3 <- plota_titulo("Cenário 3: Qtd. obs = 1000")
+
+plot_obs_bs <- titulo1 / ((plot_obs100_b0 + ggtitle(NULL)) | (plot_obs100_b1 + ggtitle(NULL))) /
+           titulo2 / ((plot_obs500_b0 + ggtitle(NULL)) | (plot_obs500_b1 + ggtitle(NULL))) /
+           titulo3 / ((plot_obs1000_b0 + ggtitle(NULL)) | (plot_obs1000_b1 + ggtitle(NULL))) +
+           plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_obs_bs.pdf", plot = plot_obs_bs, width = 10, height = 12, dpi = 300)
+
+plot_obs_bs
+```
+
+```{r fig.width=10, fig.height=12}
+titulo1 <- plota_titulo("Cenário 1: Qtd. obs = 100")
+titulo2 <- plota_titulo("Cenário 2: Qtd. obs = 500")
+titulo3 <- plota_titulo("Cenário 3: Qtd. obs = 1000")
+
+plot_obs_psis <- titulo1 / (plot_obs100_psi + ggtitle(NULL)) /
+           titulo2 / (plot_obs500_psi + ggtitle(NULL)) /
+           titulo3 / (plot_obs1000_psi + ggtitle(NULL)) +
+           plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_obs_psis.pdf", plot = plot_obs_psis, width = 10, height = 12, dpi = 300)
+
+plot_obs_psis
+```
+
+## Variação na censura cenário ideal (ponto troca = 5) {.tabset}
+
+### Código {.tabset}
+
+```{r eval=FALSE, include=FALSE}
+
+n_sim <- 1000 # Número de simulações
+n_observ <- 1000
+inf_x = 0 # minimo de X
+sup_x = 10 # máximo de X
+a_1 = 1 # Coeficiente covariável continua
+a_2 = 1 # Coeficiente covariável discreta
+ponto_troca = 5 # ponto de troca
+b_0 = -1 # coeficiente antes do ponto de troca
+b_1 = 1 # coeficiente após o ponto de troca
+
+
+# Censura de 1% ----------------------------
+
+set.seed(4) # Fixando semente
+seeds <- sample(1:1e6, size = n_sim)
+
+censura_desejada <- 0.01 # censura desejada
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_censura1_ponto5 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_censura1_ponto5$censura), "\n")
+
+# Censura de 10% ----------------------------
+
+set.seed(5) # Fixando semente
+seeds <- sample(1:1e6, size = n_sim)
+
+censura_desejada <- 0.10 # censura desejada
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_censura10_ponto5 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_censura10_ponto5$censura), "\n")
+
+# Censura de 50% ----------------------------
+
+set.seed(6) # FIxando semente
+seeds <- sample(1:1e6, size = n_sim)
+
+censura_desejada <- 0.50 # censura desejada
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_censura50_ponto5 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_censura50_ponto5$censura), "\n")
+
+```
+```{r}
+# censura 1% ponto de troca 5
+
+#readr::write_csv(resultados_censura1_ponto5, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario4_censura1_ponto5.csv")
+
+resultados_censura1_ponto5 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario4_censura1_ponto5.csv")
+
+# censura 10% ponto de troca 5
+
+#readr::write_csv(resultados_censura10_ponto5, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario5_censura10_ponto5.csv")
+
+resultados_censura10_ponto5 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario5_censura10_ponto5.csv")
+
+# censura 50% ponto de troca 5
+
+resultados_censura50_ponto5 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario5_censura50_ponto5.csv")
+
+```
+
+
+```{r}
+df_lims <- bind_rows(resultados_censura1_ponto5,resultados_censura10_ponto5, resultados_censura50_ponto5)
+
+liminf_a1 <- (min(df_lims$a1)%/%0.5)*0.5
+liminf_a2 <- (min(df_lims$a2)%/%0.5)*0.5
+liminf_psi <- (min(df_lims$psi)%/%0.5)*0.5
+liminf_b0 <- (min(df_lims$b0)%/%0.5)*0.5
+liminf_b1 <- (min(df_lims$b1)%/%0.5)*0.5
+
+limsup_a1 <- (max(df_lims$a1)%/%0.5 + 1)*0.5
+limsup_a2 <- (max(df_lims$a2)%/%0.5 + 1)*0.5
+limsup_psi <- (max(df_lims$psi)%/%0.5 + 1)*0.5
+limsup_b0 <- (max(df_lims$b0)%/%0.5 + 1)*0.5
+limsup_b1 <- (max(df_lims$b1)%/%0.5 + 1)*0.5
+
+```
+
+#### Análises censura 1%
+
+```{r}
+
+df <- resultados_censura1_ponto5
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 5, b0 = -1, b1 = 1)
+
+tabela_censura1_ponto5 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 4: Ponto de troca 5, Censura 1%"
+
+plot_censura1_ponto5_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_censura1_ponto5_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_censura1_ponto5_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 5)
+plot_censura1_ponto5_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_censura1_ponto5_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+
+```
+
+
+#### Análises censura 10%
+
+```{r}
+
+df <- resultados_censura10_ponto5
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 5, b0 = -1, b1 = 1)
+
+tabela_censura10_ponto5 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 5: Ponto de troca 5, Censura 10%"
+
+plot_censura10_ponto5_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_censura10_ponto5_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_censura10_ponto5_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 5)
+plot_censura10_ponto5_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_censura10_ponto5_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+
+```
+
+
+#### Análises censura 50%
+
+```{r}
+
+df <- resultados_censura50_ponto5
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 5, b0 = -1, b1 = 1)
+
+tabela_censura50_ponto5 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 6: Ponto de troca 5, Censura 50%"
+
+plot_censura50_ponto5_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_censura50_ponto5_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_censura50_ponto5_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 5)
+plot_censura50_ponto5_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_censura50_ponto5_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+
+```
+
+
+### Tabelas 
+
+```{r fig.width=6, fig.height=10}
+tabela_censura1_ponto5
+tabela_censura10_ponto5
+tabela_censura50_ponto5
+
+tabela_completa_ponto5 <- bind_rows(censura_1 = tabela_censura1_ponto5, censura_10 = tabela_censura10_ponto5, censura_50 = tabela_censura50_ponto5, .id = "Cenário")
+tabela_completa_ponto5 %>%
+  datatable(options = list( pageLength = 20,
+                            columnDefs = list(list(className = 'dt-center',
+                                                   targets = "_all"))))
+
+```
+
+### Gráficos
+
+
+```{r fig.width=10, fig.height=12}
+
+titulo4 <- plota_titulo("Cenário 4: Ponto de troca = 5, Censura-alvo = 1%")
+titulo5 <- plota_titulo("Cenário 5: Ponto de troca = 5, Censura-alvo = 10%")
+titulo6 <- plota_titulo("Cenário 6: Ponto de troca = 5, Censura-alvo = 50%")
+
+plot_ponto5_as <- titulo4 / ((plot_censura1_ponto5_a1 + ggtitle(NULL)) | (plot_censura1_ponto5_a2 + ggtitle(NULL))) /
+                  titulo5 / ((plot_censura10_ponto5_a1 + ggtitle(NULL)) | (plot_censura10_ponto5_a2 + ggtitle(NULL))) /
+                  titulo6 / ((plot_censura50_ponto5_a1 + ggtitle(NULL)) | (plot_censura50_ponto5_a2 + ggtitle(NULL))) +
+                  plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto5_as.pdf", plot = plot_ponto5_as, width = 10, height = 12, dpi = 300)
+
+plot_ponto5_as
+```
+
+```{r fig.width=10, fig.height=12}
+titulo4 <- plota_titulo("Cenário 4: Ponto de troca = 5, Censura-alvo = 1%")
+titulo5 <- plota_titulo("Cenário 5: Ponto de troca = 5, Censura-alvo = 10%")
+titulo6 <- plota_titulo("Cenário 6: Ponto de troca = 5, Censura-alvo = 50%")
+
+plot_ponto5_bs <- titulo4 / ((plot_censura1_ponto5_b0 + ggtitle(NULL)) | (plot_censura1_ponto5_b1 + ggtitle(NULL))) /
+                  titulo5 / ((plot_censura10_ponto5_b0 + ggtitle(NULL)) | (plot_censura10_ponto5_b1 + ggtitle(NULL))) /
+                  titulo6 / ((plot_censura50_ponto5_b0 + ggtitle(NULL)) | (plot_censura50_ponto5_b1 + ggtitle(NULL))) +
+                  plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto5_bs.pdf", plot = plot_ponto5_bs, width = 10, height = 12, dpi = 300)
+
+plot_ponto5_bs
+```
+
+```{r fig.width=10, fig.height=12}
+titulo4 <- plota_titulo("Cenário 4: Ponto de troca = 5, Censura-alvo = 1%")
+titulo5 <- plota_titulo("Cenário 5: Ponto de troca = 5, Censura-alvo = 10%")
+titulo6 <- plota_titulo("Cenário 6: Ponto de troca = 5, Censura-alvo = 50%")
+
+plot_ponto5_psis <- titulo4 / (plot_censura1_ponto5_psi + ggtitle(NULL))/
+                  titulo5 / (plot_censura10_ponto5_psi + ggtitle(NULL)) /
+                  titulo6 / (plot_censura50_ponto5_psi + ggtitle(NULL)) +
+                  plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto5_psis.pdf", plot = plot_ponto5_psis, width = 10, height = 12, dpi = 300)
+
+plot_ponto5_psis
+```
+
+
+## Variação na censura cenário pouco extremo (ponto troca = 2.5) {.tabset}
+
+### Código {.tabset}
+
+
+```{r eval=FALSE, include=FALSE}
+n_sim <- 1000 # Número de simulações
+n_observ <- 1000
+inf_x = 0 # minimo de X
+sup_x = 10 # máximo de X
+a_1 = 1 # Coeficiente covariável continua
+a_2 = 1 # Coeficiente covariável discreta
+ponto_troca = 2.5 # ponto de troca
+b_0 = -1 # coeficiente antes do ponto de troca
+b_1 = 1 # coeficiente após o ponto de troca
+
+
+
+# Censura de 1% ----------------------------
+
+set.seed(7) # FIxando semente
+seeds <- sample(1:1e6, size = n_sim)
+censura_desejada <- 0.01 # censura desejada
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_censura1_ponto2.5 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_censura1_ponto2.5$censura), "\n")
+
+
+# Censura de 10% ----------------------------
+
+set.seed(8) # FIxando semente
+seeds <- sample(1:1e6, size = n_sim)
+
+censura_desejada <- 0.10 # censura desejada
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_censura10_ponto2.5 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_censura10_ponto2.5$censura), "\n")
+
+
+# Censura de 50% ----------------------------
+
+set.seed(9) # FIxando semente
+seeds <- sample(1:1e6, size = n_sim)
+
+censura_desejada <- 0.50 # censura desejada
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_censura50_ponto2.5 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_censura50_ponto2.5$censura), "\n")
+
+```
+
+
+```{r}
+# Censura 1% ponto de troca 2.5 ----
+
+#readr::write_csv(resultados_censura1_ponto2.5, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario7_censura1_ponto2.5.csv")
+
+resultados_censura1_ponto2.5 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario7_censura1_ponto2.5.csv")
+
+# Censura 10% ponto de troca 2.5 ----
+
+#readr::write_csv(resultados_censura10_ponto2.5, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario8_censura10_ponto2.5.csv")
+
+resultados_censura10_ponto2.5 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario8_censura10_ponto2.5.csv")
+
+# Censura 50% ponto de troca 2.5
+
+#readr::write_csv(resultados_censura50_ponto2.5, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario9_censura50_ponto2.5.csv")
+
+resultados_censura50_ponto2.5 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario9_censura50_ponto2.5.csv")
+
+```
+
+
+```{r}
+df_lims <- bind_rows(resultados_censura1_ponto2.5,resultados_censura10_ponto2.5, resultados_censura50_ponto2.5)
+
+liminf_a1 <- (min(df_lims$a1)%/%0.5)*0.5
+liminf_a2 <- (min(df_lims$a2)%/%0.5)*0.5
+liminf_psi <- (min(df_lims$psi)%/%0.5)*0.5
+liminf_b0 <- (min(df_lims$b0)%/%0.5)*0.5
+liminf_b1 <- (min(df_lims$b1)%/%0.5)*0.5
+
+limsup_a1 <- (max(df_lims$a1)%/%0.5 + 1)*0.5
+limsup_a2 <- (max(df_lims$a2)%/%0.5 + 1)*0.5
+limsup_psi <- (max(df_lims$psi)%/%0.5 + 1)*0.5
+limsup_b0 <- (max(df_lims$b0)%/%0.5 + 1)*0.5
+limsup_b1 <- (max(df_lims$b1)%/%0.5 + 1)*0.5
+
+```
+
+
+
+#### Análises censura 1%
+
+```{r}
+
+df <- resultados_censura1_ponto2.5
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 2.5, b0 = -1, b1 = 1)
+
+tabela_censura1_ponto2.5 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 7: Ponto de troca 2.5, Censura 1%"
+
+plot_censura1_ponto2.5_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_censura1_ponto2.5_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_censura1_ponto2.5_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 2.5)
+plot_censura1_ponto2.5_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_censura1_ponto2.5_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+
+```
+
+
+#### Análises censura 10%
+
+```{r}
+df <- resultados_censura10_ponto2.5
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 2.5, b0 = -1, b1 = 1)
+
+tabela_censura10_ponto2.5 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 8: Ponto de troca 2.5, Censura 10%"
+
+plot_censura10_ponto2.5_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_censura10_ponto2.5_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_censura10_ponto2.5_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 2.5)
+plot_censura10_ponto2.5_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_censura10_ponto2.5_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+
+```
+
+
+#### Análises censura 50%
+
+```{r}
+
+df <- resultados_censura50_ponto2.5
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 2.5, b0 = -1, b1 = 1)
+
+tabela_censura50_ponto2.5 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 9: Ponto de troca 2.5, Censura 50%"
+
+plot_censura50_ponto2.5_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_censura50_ponto2.5_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_censura50_ponto2.5_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 2.5)
+plot_censura50_ponto2.5_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_censura50_ponto2.5_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+
+```
+
+
+### Tabelas 
+
+```{r fig.width=6, fig.height=10}
+tabela_censura1_ponto2.5
+tabela_censura10_ponto2.5
+tabela_censura50_ponto2.5
+
+tabela_completa_ponto2.5 <- bind_rows(censura_1 = tabela_censura1_ponto2.5, censura_10 = tabela_censura10_ponto2.5, censura_50 = tabela_censura50_ponto2.5, .id = "Cenário")
+tabela_completa_ponto2.5 %>%
+  datatable(options = list( pageLength = 20,
+                            columnDefs = list(list(className = 'dt-center',
+                                                   targets = "_all"))))
+
+```
+
+
+### Gráficos
+
+
+```{r fig.width=10, fig.height=12}
+
+titulo7 <- plota_titulo("Cenário 7: Ponto de troca = 2.5, Censura-alvo = 1%")
+titulo8 <- plota_titulo("Cenário 8: Ponto de troca = 2.5, Censura-alvo = 10%")
+titulo9 <- plota_titulo("Cenário 9: Ponto de troca = 2.5, Censura-alvo = 50%")
+
+plot_ponto2.5_as <- titulo7 /  ((plot_censura1_ponto2.5_a1 + ggtitle(NULL)) |  (plot_censura1_ponto2.5_a2 + ggtitle(NULL))) /
+                    titulo8 / ((plot_censura10_ponto2.5_a1 + ggtitle(NULL)) | (plot_censura10_ponto2.5_a2 + ggtitle(NULL))) /
+                    titulo9 / ((plot_censura50_ponto2.5_a1 + ggtitle(NULL)) | (plot_censura50_ponto2.5_a2 + ggtitle(NULL))) +
+                    plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto2.5_as.pdf", plot = plot_ponto2.5_as, width = 10, height = 12, dpi = 300)
+
+plot_ponto2.5_as
+```
+
+
+```{r fig.width=10, fig.height=12}
+
+titulo7 <- plota_titulo("Cenário 7: Ponto de troca = 2.5, Censura-alvo = 1%")
+titulo8 <- plota_titulo("Cenário 8: Ponto de troca = 2.5, Censura-alvo = 10%")
+titulo9 <- plota_titulo("Cenário 9: Ponto de troca = 2.5, Censura-alvo = 50%")
+
+plot_ponto2.5_bs <- titulo7 /  ((plot_censura1_ponto2.5_b0 + ggtitle(NULL)) |  (plot_censura1_ponto2.5_b1 + ggtitle(NULL))) /
+                    titulo8 / ((plot_censura10_ponto2.5_b0 + ggtitle(NULL)) | (plot_censura10_ponto2.5_b1 + ggtitle(NULL))) /
+                    titulo9 / ((plot_censura50_ponto2.5_b0 + ggtitle(NULL)) | (plot_censura50_ponto2.5_b1 + ggtitle(NULL))) +
+                    plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto2.5_bs.pdf", plot = plot_ponto2.5_bs, width = 10, height = 12, dpi = 300)
+
+plot_ponto2.5_bs
+```
+
+
+```{r fig.width=10, fig.height=12}
+
+titulo7 <- plota_titulo("Cenário 7: Ponto de troca = 2.5, Censura-alvo = 1%")
+titulo8 <- plota_titulo("Cenário 8: Ponto de troca = 2.5, Censura-alvo = 10%")
+titulo9 <- plota_titulo("Cenário 9: Ponto de troca = 2.5, Censura-alvo = 50%")
+
+plot_ponto2.5_psis <- titulo7 / (plot_censura1_ponto2.5_psi + ggtitle(NULL)) /
+                      titulo8 / (plot_censura10_ponto2.5_psi + ggtitle(NULL)) /
+                      titulo9 / (plot_censura50_ponto2.5_psi + ggtitle(NULL)) +
+                      plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto2.5_psis.pdf", plot = plot_ponto2.5_psis, width = 10, height = 12, dpi = 300)
+
+plot_ponto2.5_psis
+```
+
+
+## Variação na censura cenário extremo (ponto troca = 1) {.tabset}
+
+### Código {.tabset}
+
+```{r eval=FALSE, include=FALSE}
+
+n_sim <- 1000 # Número de simulações
+n_observ <- 1000
+inf_x = 0 # minimo de X
+sup_x = 10 # máximo de X
+a_1 = 1 # Coeficiente covariável continua
+a_2 = 1 # Coeficiente covariável discreta
+ponto_troca = 1 # ponto de troca
+b_0 = -1 # coeficiente antes do ponto de troca
+b_1 = 1 # coeficiente após o ponto de troca
+
+# Censura de 1% ----------------------------
+
+set.seed(10) # FIxando semente
+seeds <- sample(1:1e6, size = n_sim)
+
+censura_desejada <- 0.01 # censura desejada
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_censura1_ponto1 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_censura1_ponto1$censura), "\n")
+
+
+# Censura de 10% ----------------------------
+
+set.seed(11) # FIxando semente
+seeds <- sample(1:1e6, size = n_sim)
+
+censura_desejada <- 0.10 # censura desejada
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_censura10_ponto1 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_censura10_ponto1$censura), "\n")
+
+
+# Censura de 50% ----------------------------
+
+set.seed(12) # FIxando semente
+seeds <- sample(1:1e6, size = n_sim)
+
+censura_desejada <- 0.50 # censura desejada
+maximos_df <- replicate(100, encontra_umax(n=n_observ, semente = NULL, c = 1,
+                        inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+                        a_1 = a_1, a_2 = a_2,
+                        taxa_censura_desejada = censura_desejada, max_iter = 100, tol = 0.001), simplify = FALSE )
+
+inicio <- Sys.time() # Começo da simulação
+
+resultados <- mapply(function(seed){ ajusta_modelo_segmentado(
+  n = n_observ, semente = seed, c = 1, max_censura = mean(do.call(rbind, maximos_df)), 
+  inf_x = inf_x, sup_x = sup_x, b_0 = b_0, b_1 = b_1, ponto_troca = ponto_troca,
+  a_1 = a_1, a_2 = a_2)}, seed = seeds, SIMPLIFY = FALSE) 
+
+fim <- Sys.time() # Fim da simulação
+tempo_total <- fim - inicio
+
+cat("Início:", format(inicio), "\nFim:", format(fim), "\nTempo total:", tempo_total, "\n")
+resultados_censura50_ponto1 <- do.call(rbind, resultados)
+cat("Censura:", mean(resultados_censura50_ponto1$censura), "\n")
+
+```
+
+
+```{r}
+# Censura 1% ponto de troca 1 ----
+
+#readr::write_csv(resultados_censura1_ponto1, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario10_censura1_ponto1.csv")
+
+resultados_censura1_ponto1 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario10_censura1_ponto1.csv")
+
+# Censura 10% ponto de troca 1 ----
+
+#readr::write_csv(resultados_censura10_ponto1, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario11_censura10_ponto1.csv")
+
+resultados_censura10_ponto1 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario11_censura10_ponto1.csv")
+
+# Censura 50% ponto de troca 2.5
+
+#readr::write_csv(resultados_censura50_ponto1, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario12_censura50_ponto1.csv")
+
+resultados_censura50_ponto1 <- readr::read_csv("C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario12_censura50_ponto1.csv")
+
+```
+
+
+```{r}
+df_lims <- bind_rows(resultados_censura1_ponto1,resultados_censura10_ponto1, resultados_censura50_ponto1)
+
+liminf_a1 <- (min(df_lims$a1)%/%0.5)*0.5
+liminf_a2 <- (min(df_lims$a2)%/%0.5)*0.5
+liminf_psi <- (min(df_lims$psi)%/%0.5)*0.5
+liminf_b0 <- (min(df_lims$b0)%/%0.5)*0.5
+liminf_b1 <- (min(df_lims$b1)%/%0.5)*0.5
+
+limsup_a1 <- (max(df_lims$a1)%/%0.5 + 1)*0.5
+limsup_a2 <- (max(df_lims$a2)%/%0.5 + 1)*0.5
+limsup_psi <- (max(df_lims$psi)%/%0.5 + 1)*0.5
+limsup_b0 <- (max(df_lims$b0)%/%0.5 + 1)*0.5
+limsup_b1 <- (max(df_lims$b1)%/%0.5 + 1)*0.5
+
+```
+
+
+#### Análises censura 1%
+
+```{r}
+
+df <- resultados_censura1_ponto1
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 1, b0 = -1, b1 = 1)
+
+tabela_censura1_ponto1 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 10: Ponto de troca 1, Censura 1%"
+
+
+plot_censura1_ponto1_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_censura1_ponto1_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_censura1_ponto1_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 1)
+plot_censura1_ponto1_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_censura1_ponto1_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+
+```
+
+
+#### Análises censura 10%
+
+```{r}
+df <- resultados_censura10_ponto1
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 1, b0 = -1, b1 = 1)
+
+tabela_censura10_ponto1 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 11: Ponto de troca 1, Censura 10%"
+
+plot_censura10_ponto1_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_censura10_ponto1_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_censura10_ponto1_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 1)
+plot_censura10_ponto1_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_censura10_ponto1_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+ 
+summary(df)
+
+```
+
+
+#### Análises censura 50%
+
+```{r}
+
+readr::write_csv(resultados_censura50_ponto1, "C:/Users/User/Meu Drive/Mestrado/Vitor Mestrado/5. Codigos/Simulacao/Cenario12_censura50_ponto1.csv")
+
+df <- resultados_censura50_ponto1
+
+parametros_verdadeiros <- list(a1 = 1, a2 = 1, psi = 1, b0 = -1, b1 = 1)
+
+tabela_censura50_ponto1 <- gera_tabela(df, parametros_verdadeiros)
+
+tit <- "Cenario 12: Ponto de troca 1, Censura 50%"
+
+plot_censura50_ponto1_a1 <- cria_histograma(df, titulo = tit, var = a1, nome_x = expression(paste(alpha[1], " estimado")), lim_inf = liminf_a1, lim_sup = limsup_a1, verdadeiro = 1)
+plot_censura50_ponto1_a2 <- cria_histograma(df, titulo = tit, var = a2, nome_x = expression(paste(alpha[2], " estimado")), lim_inf = liminf_a2, lim_sup = limsup_a2, verdadeiro = 1)
+plot_censura50_ponto1_psi <- cria_histograma(df, titulo = tit, var = psi, nome_x = expression(paste(psi, " estimado")), lim_inf = liminf_psi, lim_sup = limsup_psi, verdadeiro = 1)
+plot_censura50_ponto1_b0 <- cria_histograma(df, titulo = tit, var = b0, nome_x = expression(paste(beta[0], " estimado")), lim_inf = liminf_b0, lim_sup = limsup_b0, verdadeiro = -1)
+plot_censura50_ponto1_b1 <- cria_histograma(df, titulo = tit, var = b1, nome_x = expression(paste(beta[1], " estimado")), lim_inf = liminf_b1, lim_sup = limsup_b1, verdadeiro = 1)
+
+summary(df)
+
+```
+
+
+### Tabelas 
+
+```{r fig.width=6, fig.height=10}
+tabela_censura1_ponto1
+tabela_censura10_ponto1
+tabela_censura50_ponto1
+
+tabela_completa_ponto1 <- bind_rows(censura_1 = tabela_censura1_ponto1, censura_10 = tabela_censura10_ponto1, censura_50 = tabela_censura50_ponto1, .id = "Cenário")
+tabela_completa_ponto1 %>%
+  datatable(options = list( pageLength = 20,
+                            columnDefs = list(list(className = 'dt-center',
+                                                   targets = "_all"))))
+
+```
+
+
+### Gráficos
+
+
+```{r fig.width=10, fig.height=12}
+
+titulo10 <- plota_titulo("Cenário 10: Ponto de troca = 1, Censura-alvo = 1%")
+titulo11 <- plota_titulo("Cenário 11: Ponto de troca = 1, Censura-alvo = 10%")
+titulo12 <- plota_titulo("Cenário 12: Ponto de troca = 1, Censura-alvo = 50%")
+
+plot_ponto1_as <- titulo10 /  ((plot_censura1_ponto1_a1 + ggtitle(NULL)) |  (plot_censura1_ponto1_a2 + ggtitle(NULL))) /
+                  titulo11 / ((plot_censura10_ponto1_a1 + ggtitle(NULL)) | (plot_censura10_ponto1_a2 + ggtitle(NULL))) /
+                  titulo12 / ((plot_censura50_ponto1_a1 + ggtitle(NULL)) | (plot_censura50_ponto1_a2 + ggtitle(NULL))) +
+                  plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto1_as.pdf", plot = plot_ponto1_as, width = 10, height = 12, dpi = 300)
+
+plot_ponto1_as
+```
+
+```{r fig.width=10, fig.height=12}
+
+titulo10 <- plota_titulo("Cenário 10: Ponto de troca = 1, Censura-alvo = 1%")
+titulo11 <- plota_titulo("Cenário 11: Ponto de troca = 1, Censura-alvo = 10%")
+titulo12 <- plota_titulo("Cenário 12: Ponto de troca = 1, Censura-alvo = 50%")
+
+plot_ponto1_bs <- titulo10 / ((plot_censura1_ponto1_b0 + ggtitle(NULL)) + (plot_censura1_ponto1_b1 + ggtitle(NULL)))/
+                  titulo11 / ((plot_censura10_ponto1_b0 + ggtitle(NULL)) + (plot_censura10_ponto1_b1 + ggtitle(NULL)))/
+                  titulo12 / ((plot_censura50_ponto1_b0 + ggtitle(NULL)) + (plot_censura50_ponto1_b1 + ggtitle(NULL)))+
+                  plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto1_bs.pdf", plot = plot_ponto1_bs, width = 10, height = 12, dpi = 300)
+
+plot_ponto1_bs
+```
+
+```{r fig.width=10, fig.height=12}
+
+titulo10 <- plota_titulo("Cenário 10: Ponto de troca = 1, Censura-alvo = 1%")
+titulo11 <- plota_titulo("Cenário 11: Ponto de troca = 1, Censura-alvo = 10%")
+titulo12 <- plota_titulo("Cenário 12: Ponto de troca = 1, Censura-alvo = 50%")
+
+plot_ponto1_psis <-  titulo10 / (plot_censura1_ponto1_psi + ggtitle(NULL)) /
+                    titulo11 / (plot_censura10_ponto1_psi + ggtitle(NULL)) /
+                    titulo12 / (plot_censura50_ponto1_psi + ggtitle(NULL)) +
+                    plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto1_psis.pdf", plot = plot_ponto1_psis, width = 10, height = 12, dpi = 300)
+
+plot_ponto1_psis
+```
+
+
+
+## Analises da variação de censura e ponto de troca
+
+```{r}
+
+tabela_censura_ponto_completa <- bind_rows(tabela_completa_ponto1, tabela_completa_ponto2.5, tabela_completa_ponto5, .id = "cenario")
+
+tabela_censura_ponto_completa %>% filter(parametros == 'a1') %>% select(Cenário, cenario, Cobertura) %>% pivot_wider(names_from = Cenário, values_from = Cobertura)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'a2') %>% select(Cenário, cenario, Cobertura) %>% pivot_wider(names_from = Cenário, values_from = Cobertura)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'psi') %>% select(Cenário, cenario, Cobertura) %>% pivot_wider(names_from = Cenário, values_from = Cobertura)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'b0') %>% select(Cenário, cenario, Cobertura) %>% pivot_wider(names_from = Cenário, values_from = Cobertura)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'b1') %>% select(Cenário, cenario, Cobertura) %>% pivot_wider(names_from = Cenário, values_from = Cobertura)
+
+
+
+tabela_censura_ponto_completa %>% filter(parametros == 'a1') %>% select(Cenário, cenario, EQM) %>% pivot_wider(names_from = Cenário, values_from = EQM)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'a2') %>% select(Cenário, cenario, EQM) %>% pivot_wider(names_from = Cenário, values_from = EQM)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'psi') %>% select(Cenário, cenario, EQM) %>% pivot_wider(names_from = Cenário, values_from = EQM)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'b0') %>% select(Cenário, cenario, EQM) %>% pivot_wider(names_from = Cenário, values_from = EQM)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'b1') %>% select(Cenário, cenario, EQM) %>% pivot_wider(names_from = Cenário, values_from = EQM)
+
+
+
+tabela_censura_ponto_completa %>% filter(parametros == 'a1') %>% select(Cenário, cenario, Vies) %>% pivot_wider(names_from = Cenário, values_from = Vies)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'a2') %>% select(Cenário, cenario, Vies) %>% pivot_wider(names_from = Cenário, values_from = Vies)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'psi') %>% select(Cenário, cenario, Vies) %>% pivot_wider(names_from = Cenário, values_from = Vies)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'b0') %>% select(Cenário, cenario, Vies) %>% pivot_wider(names_from = Cenário, values_from = Vies)
+
+tabela_censura_ponto_completa %>% filter(parametros == 'b1') %>% select(Cenário, cenario, Vies) %>% pivot_wider(names_from = Cenário, values_from = Vies)
+
+
+
+
+
+```
+
+
+## Comparação modelo segmentado e Cox {.tabset}
+
+### Código
+
+
+```{r}
+# Ponto 1 ----
+
+df <- resultados_censura10_ponto1
+ 
+parametros_verdadeiros <- list(cox_a1 = 1, cox_a2 = 1, cox_b = -0.5)
+
+tabela_cox_ponto_1 <- gera_tabela(df, parametros_verdadeiros)
+ 
+
+tit <- "Modelo de Cox ponto 1"
+
+plot_a1_cox_ponto1 <- cria_histograma(df, titulo = tit, var = cox_a1, nome_x = expression(paste(alpha[1], " Cox estimado")), lim_inf = 0.5, lim_sup = 1.5, verdadeiro = 1)
+plot_a2_cox_ponto1 <- cria_histograma(df, titulo = tit, var = cox_a2, nome_x = expression(paste(alpha[2], " Cox estimado")), lim_inf = 0.5, lim_sup = 1.5, verdadeiro = 1)
+plot_b_cox_ponto1 <- cria_histograma(df, titulo = tit, var = cox_b, nome_x = expression(paste(beta, " Cox estimado")), lim_inf = -0.75, lim_sup = 0.25, verdadeiro = NULL)
+
+
+# Ponto 2.5 ----
+
+df <- resultados_censura10_ponto2.5
+ 
+parametros_verdadeiros <- list(cox_a1 = 1, cox_a2 = 1, cox_b = -0.5)
+
+tabela_cox_ponto_2.5 <- gera_tabela(df, parametros_verdadeiros)
+ 
+
+tit <- "Modelo de Cox ponto 2.5"
+
+plot_a1_cox_ponto2.5 <- cria_histograma(df, titulo = tit, var = cox_a1, nome_x = expression(paste(alpha[1], " Cox estimado")), lim_inf = 0.5, lim_sup = 1.5, verdadeiro = 1)
+plot_a2_cox_ponto2.5 <- cria_histograma(df, titulo = tit, var = cox_a2, nome_x = expression(paste(alpha[2], " Cox estimado")), lim_inf = 0.5, lim_sup = 1.5, verdadeiro = 1)
+plot_b_cox_ponto2.5 <- cria_histograma(df, titulo = tit, var = cox_b, nome_x = expression(paste(beta, " Cox estimado")), lim_inf = -0.75, lim_sup = 0.25, verdadeiro = NULL)
+
+
+
+
+# Ponto 5 ----
+
+df <- resultados_censura10_ponto5
+ 
+parametros_verdadeiros <- list(cox_a1 = 1, cox_a2 = 1, cox_b = -0.5)
+
+tabela_cox_ponto_5 <- gera_tabela(df, parametros_verdadeiros)
+ 
+
+tit <- "Modelo de Cox ponto 5"
+
+plot_a1_cox_ponto5 <- cria_histograma(df, titulo = tit, var = cox_a1, nome_x = expression(paste(alpha[1], " Cox estimado")), lim_inf = 0.5, lim_sup = 1.5, verdadeiro = 1)
+plot_a2_cox_ponto5 <- cria_histograma(df, titulo = tit, var = cox_a2, nome_x = expression(paste(alpha[2], " Cox estimado")), lim_inf = 0.5, lim_sup = 1.5, verdadeiro = 1)
+plot_b_cox_ponto5 <- cria_histograma(df, titulo = tit, var = cox_b, nome_x = expression(paste(beta, " Cox estimado")), lim_inf = -0.75, lim_sup = 0.25, verdadeiro = NULL)
+```
+
+
+### Tabelas
+
+```{r}
+
+tabela_cox_ponto_1
+tabela_cox_ponto_2.5
+tabela_cox_ponto_5
+
+```
+
+
+### Gráficos
+
+
+
+```{r fig.width=10, fig.height=12}
+
+titulo1 <- plota_titulo("Cenário 5: Ponto de troca = 5, Censura-alvo = 10%")
+titulo2 <- plota_titulo("Cenário 8: Ponto de troca = 2.5, Censura-alvo = 10%")
+titulo3 <- plota_titulo("Cenário 11: Ponto de troca = 1, Censura-alvo = 10%")
+
+plot_cox_as <-  titulo1 / ((plot_a1_cox_ponto5 + ggtitle(NULL)) + (plot_a2_cox_ponto5 + ggtitle(NULL)))  /
+                titulo2 / ((plot_a1_cox_ponto2.5 + ggtitle(NULL)) + (plot_a2_cox_ponto2.5 + ggtitle(NULL))) /
+                titulo3 / ((plot_a1_cox_ponto1 + ggtitle(NULL)) + (plot_a2_cox_ponto1 + ggtitle(NULL))) +
+                plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/plot_cox_as.pdf", plot = plot_cox_as, width = 10, height = 12, dpi = 300)
+
+plot_cox_as
+```
+
+```{r fig.width=10, fig.height=12}
+titulo1 <- plota_titulo("Cenário 5: Ponto de troca = 5, Censura-alvo = 10%")
+titulo2 <- plota_titulo("Cenário 8: Ponto de troca = 2.5, Censura-alvo = 10%")
+titulo3 <- plota_titulo("Cenário 11: Ponto de troca = 1, Censura-alvo = 10%")
+
+plot_cox_bs <-  titulo1 / (plot_b_cox_ponto5 + ggtitle(NULL)) /
+                titulo2 / (plot_b_cox_ponto2.5 + ggtitle(NULL)) /
+                titulo3 / (plot_b_cox_ponto1 + ggtitle(NULL)) +
+                plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/plot_cox_bs.pdf", plot = plot_cox_bs, width = 10, height = 12, dpi = 300)
+
+plot_cox_bs
+```
+
+
+
+## Comparação de performance {.tabset}
+
+```{r}
+
+tabela_AIC_ponto1 <- c(censura1 = mean(resultados_censura1_ponto1$AIC_segmentado ), censura10 = mean(resultados_censura10_ponto1$AIC_segmentado), censura50 = mean(resultados_censura50_ponto1$AIC_segmentado))
+
+tabela_AIC_ponto2.5 <- c(censura1 = mean(resultados_censura1_ponto2.5$AIC_segmentado), censura10 = mean(resultados_censura10_ponto2.5$AIC_segmentado), censura50 = mean(resultados_censura50_ponto2.5$AIC_segmentado))
+
+tabela_AIC_ponto5 <- c(censura1 = mean(resultados_censura1_ponto5$AIC_segmentado), censura10 = mean(resultados_censura10_ponto5$AIC_segmentado), censura50 = mean(resultados_censura50_ponto5$AIC_segmentado))
+
+tabela_AICs <- data.frame(ponto1 = tabela_AIC_ponto1, ponto2.5 = tabela_AIC_ponto2.5, ponto5 = tabela_AIC_ponto5)
+
+
+# Tabela AICs cox ----
+
+
+tabela_AIC_ponto1 <- c(censura1 = mean(resultados_censura1_ponto1$AIC_Cox), censura10 = mean(resultados_censura10_ponto1$AIC_Cox), censura50 = mean(resultados_censura50_ponto1$AIC_Cox))
+
+tabela_AIC_ponto2.5 <- c(censura1 = mean(resultados_censura1_ponto2.5$AIC_Cox), censura10 = mean(resultados_censura10_ponto2.5$AIC_Cox), censura50 = mean(resultados_censura50_ponto2.5$AIC_Cox))
+
+tabela_AIC_ponto5 <- c(censura1 = mean(resultados_censura1_ponto5$AIC_Cox), censura10 = mean(resultados_censura10_ponto5$AIC_Cox), censura50 = mean(resultados_censura50_ponto5$AIC_Cox))
+
+tabela_AICs_cox <- data.frame(ponto1 = tabela_AIC_ponto1, ponto2.5 = tabela_AIC_ponto2.5, ponto5 = tabela_AIC_ponto5)
+
+
+
+# Tabela diferenças ----
+
+
+tabela_AIC_diff_ponto1 <- c(censura1 = mean(resultados_censura1_ponto1$AIC_Cox - resultados_censura1_ponto1$AIC_segmentado),
+                            censura10 = mean(resultados_censura10_ponto1$AIC_Cox - resultados_censura10_ponto1$AIC_segmentado),
+                            censura50 = mean(resultados_censura50_ponto1$AIC_Cox - resultados_censura50_ponto1$AIC_segmentado))
+
+tabela_AIC_diff_ponto2.5 <- c(censura1 = mean(resultados_censura1_ponto2.5$AIC_Cox - resultados_censura1_ponto2.5$AIC_segmentado),
+                              censura10 = mean(resultados_censura10_ponto2.5$AIC_Cox - resultados_censura10_ponto2.5$AIC_segmentado),
+                              censura50 = mean(resultados_censura50_ponto2.5$AIC_Cox - resultados_censura50_ponto2.5$AIC_segmentado))
+
+tabela_AIC_diff_ponto5 <- c(censura1 = mean(resultados_censura1_ponto5$AIC_Cox - resultados_censura1_ponto5$AIC_segmentado),
+                            censura10 = mean(resultados_censura10_ponto5$AIC_Cox - resultados_censura10_ponto5$AIC_segmentado),
+                            censura50 = mean(resultados_censura50_ponto5$AIC_Cox - resultados_censura50_ponto5$AIC_segmentado))
+
+tabela_AICs_diff_cox <- data.frame(ponto1 = tabela_AIC_diff_ponto1, ponto2.5 = tabela_AIC_diff_ponto2.5, ponto5 = tabela_AIC_diff_ponto5)
+
+```
+
+
+
+```{r}
+histograma_diff <- function(df, var1, var2, binwidth = 0.01, nome_x = "Variável", 
+                            lim_inf = -5, lim_sup = 5, titulo = NULL, verdadeiro = 0) {
+  ggplot(df, aes(x = {{var1}} - {{var2}})) +
+    geom_histogram(aes(y = ..density..), 
+                   fill = "darkgray", color = "darkgray", 
+                   bins = 100, alpha = 0.6) +
+    geom_vline(xintercept = verdadeiro, 
+               linetype = "dashed", color = "red") +
+    scale_x_continuous(limits = c(lim_inf, lim_sup)) +
+    ggtitle(titulo) +
+    labs(x = nome_x , y = "Densidade") +
+    theme_minimal() +
+    theme(
+      plot.title = element_text(hjust = 0, face = "bold.italic", size = 14),   # título
+      axis.title.x = element_text(size = 13),              # rótulo eixo X
+      axis.title.y = element_text(size = 13),              # rótulo eixo Y
+      axis.text.x = element_text(size = 11),               # texto dos ticks X
+      axis.text.y = element_text(size = 11)                # texto dos ticks Y
+    )
+}
+
+```
+
+**Ponto 5**
+
+```{r}
+
+df_lims <- bind_rows(resultados_censura1_ponto5,resultados_censura10_ponto5, resultados_censura50_ponto5)
+
+liminf_diff <- (min(df_lims$AIC_Cox - df_lims$AIC_segmentado)%/%10)*10
+limsup_diff <- ((max(df_lims$AIC_Cox - df_lims$AIC_segmentado))%/%10 + 1)*10
+
+```
+
+```{r}
+
+# Censura 1 --------------
+
+diff <- resultados_censura1_ponto5$AIC_Cox - resultados_censura1_ponto5$AIC_segmentado
+
+plot_diff_AIC_ponto5_censura1 <- histograma_diff(resultados_censura1_ponto5, AIC_Cox, AIC_segmentado, nome_x = expression(paste(Delta, " AIC")), lim_inf = liminf_diff, lim_sup = limsup_diff, verdadeiro = mean(diff))
+
+# Censura 10 --------------
+
+diff <- resultados_censura10_ponto5$AIC_Cox - resultados_censura10_ponto5$AIC_segmentado
+
+plot_diff_AIC_ponto5_censura10 <- histograma_diff(resultados_censura10_ponto5, AIC_Cox, AIC_segmentado, nome_x = expression(paste(Delta, " AIC")), lim_inf = liminf_diff, lim_sup = limsup_diff, verdadeiro = mean(diff))
+
+# Censura 50 --------------
+
+diff <- resultados_censura50_ponto5$AIC_Cox - resultados_censura50_ponto5$AIC_segmentado
+
+plot_diff_AIC_ponto5_censura50 <- histograma_diff(resultados_censura50_ponto5, AIC_Cox, AIC_segmentado, nome_x = expression(paste(Delta, " AIC")), lim_inf = liminf_diff, lim_sup = limsup_diff,  verdadeiro = mean(diff))
+
+```
+
+
+**Ponto 2.5**
+
+```{r}
+df_lims <- bind_rows(resultados_censura1_ponto2.5,resultados_censura10_ponto2.5, resultados_censura50_ponto2.5)
+
+liminf_diff <- (min(df_lims$AIC_Cox - df_lims$AIC_segmentado)%/%10)*10
+limsup_diff <- ((max(df_lims$AIC_Cox - df_lims$AIC_segmentado))%/%10 + 1)*10
+
+```
+
+```{r}
+
+# Censura 1 --------------
+
+diff <- resultados_censura1_ponto2.5$AIC_Cox - resultados_censura1_ponto2.5$AIC_segmentado
+
+plot_diff_AIC_ponto2.5_censura1 <- histograma_diff(resultados_censura1_ponto2.5, AIC_Cox, AIC_segmentado, nome_x = expression(paste(Delta, " AIC")), lim_inf = liminf_diff, lim_sup = limsup_diff, verdadeiro = mean(diff))
+
+# Censura 10 --------------
+
+diff <- resultados_censura10_ponto2.5$AIC_Cox - resultados_censura10_ponto2.5$AIC_segmentado
+
+plot_diff_AIC_ponto2.5_censura10 <- histograma_diff(resultados_censura10_ponto2.5, AIC_Cox, AIC_segmentado, nome_x = expression(paste(Delta, " AIC")), lim_inf = liminf_diff, lim_sup = limsup_diff, verdadeiro = mean(diff))
+
+# Censura 50 --------------
+
+diff <- resultados_censura50_ponto2.5$AIC_Cox - resultados_censura50_ponto2.5$AIC_segmentado
+
+plot_diff_AIC_ponto2.5_censura50 <- histograma_diff(resultados_censura50_ponto2.5, AIC_Cox, AIC_segmentado, nome_x = expression(paste(Delta, " AIC")), lim_inf = liminf_diff, lim_sup = limsup_diff,  verdadeiro = mean(diff))
+
+```
+
+**Ponto 1**
+
+```{r}
+df_lims <- bind_rows(resultados_censura1_ponto1,resultados_censura10_ponto1, resultados_censura50_ponto1)
+
+liminf_diff <- (min(df_lims$AIC_Cox - df_lims$AIC_segmentado)%/%10)*10
+limsup_diff <- ((max(df_lims$AIC_Cox - df_lims$AIC_segmentado))%/%10 + 1)*10
+
+```
+
+```{r}
+
+# Censura 1 --------------
+
+diff <- resultados_censura1_ponto1$AIC_Cox - resultados_censura1_ponto1$AIC_segmentado
+
+plot_diff_AIC_ponto1_censura1 <- histograma_diff(resultados_censura1_ponto1, AIC_Cox, AIC_segmentado, nome_x = expression(paste(Delta, " AIC")), lim_inf = liminf_diff, lim_sup = limsup_diff, verdadeiro = mean(diff))
+
+# Censura 10 --------------
+
+diff <- resultados_censura10_ponto1$AIC_Cox - resultados_censura10_ponto1$AIC_segmentado
+
+plot_diff_AIC_ponto1_censura10 <- histograma_diff(resultados_censura10_ponto1, AIC_Cox, AIC_segmentado, nome_x = expression(paste(Delta, " AIC")), lim_inf = liminf_diff, lim_sup = limsup_diff, verdadeiro = mean(diff))
+
+# Censura 50 --------------
+
+diff <- resultados_censura50_ponto1$AIC_Cox - resultados_censura50_ponto1$AIC_segmentado
+
+plot_diff_AIC_ponto1_censura50 <- histograma_diff(resultados_censura50_ponto1, AIC_Cox, AIC_segmentado, nome_x = expression(paste(Delta, " AIC")), lim_inf = liminf_diff, lim_sup = limsup_diff,  verdadeiro = mean(diff))
+
+```
+
+
+
+
+### Tabelas
+
+```{r}
+
+tabela_AICs
+
+tabela_AICs_cox
+
+t(tabela_AICs_diff_cox)
+
+```
+
+
+
+### Gráficos 
+
+
+```{r fig.width=10, fig.height=12}
+titulo1 <- plota_titulo("Cenário 4: Ponto de troca = 5, Censura-alvo = 1%")
+titulo2 <- plota_titulo("Cenário 5: Ponto de troca = 5, Censura-alvo = 10%")
+titulo3 <- plota_titulo("Cenário 6: Ponto de troca = 5, Censura-alvo = 50%")
+
+plot_ponto5_diff <- titulo1 / (plot_diff_AIC_ponto5_censura1 + ggtitle(NULL)) /
+                    titulo2 / (plot_diff_AIC_ponto5_censura10 + ggtitle(NULL)) /
+                    titulo3 / (plot_diff_AIC_ponto5_censura50 + ggtitle(NULL)) +
+                    plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto5_diff.pdf", plot = plot_ponto5_diff, width = 10, height = 12, dpi = 300)
+
+plot_ponto5_diff
+
+```
+
+```{r fig.width=10, fig.height=12}
+titulo1 <- plota_titulo("Cenário 7: Ponto de troca = 2.5, Censura-alvo = 1%")
+titulo2 <- plota_titulo("Cenário 8: Ponto de troca = 2.5, Censura-alvo = 10%")
+titulo3 <- plota_titulo("Cenário 9: Ponto de troca = 2.5, Censura-alvo = 50%")
+
+plot_ponto2.5_diff <- titulo1 / (plot_diff_AIC_ponto2.5_censura1 + ggtitle(NULL)) /
+                    titulo2 / (plot_diff_AIC_ponto2.5_censura10 + ggtitle(NULL)) /
+                    titulo3 / (plot_diff_AIC_ponto2.5_censura50 + ggtitle(NULL)) +
+                    plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto2.5_diff.pdf", plot = plot_ponto2.5_diff, width = 10, height = 12, dpi = 300)
+
+plot_ponto2.5_diff
+
+```
+
+
+```{r fig.width=10, fig.height=12}
+
+titulo1 <- plota_titulo("Cenário 10: Ponto de troca = 1, Censura-alvo = 1%")
+titulo2 <- plota_titulo("Cenário 11: Ponto de troca = 1, Censura-alvo = 10%")
+titulo3 <- plota_titulo("Cenário 12: Ponto de troca = 1, Censura-alvo = 50%")
+
+plot_ponto1_diff <- titulo1 / (plot_diff_AIC_ponto1_censura1 + ggtitle(NULL)) /
+                    titulo2 / (plot_diff_AIC_ponto1_censura10 + ggtitle(NULL)) /
+                    titulo3 / (plot_diff_AIC_ponto1_censura50 + ggtitle(NULL)) +
+                    plot_layout(heights = c(0.1, 1, 0.1, 1, 0.1, 1))
+
+ggsave("../../Vitor Mestrado/6. Imagens/simulacao_ponto1_diff.pdf", plot = plot_ponto1_diff, width = 10, height = 12, dpi = 300)
+
+plot_ponto1_diff
+
+```
+
+```{r}
+plot_ponto5_diff | plot_ponto2.5_diff | plot_ponto1_diff
+```
+

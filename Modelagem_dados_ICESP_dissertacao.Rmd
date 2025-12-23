@@ -1,0 +1,1073 @@
+---
+title: "Código modelagem dados ICESP"
+author: "Vitor Hugo Vieira de Lima"
+date: "2025-02-09"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+	echo = TRUE,
+	message = FALSE,
+	warning = FALSE
+)
+```
+
+# Pacotes e funções
+
+```{r}
+pacotes <- c("survival", "segmented", "survminer", "KMsurv", "gridExtra", "flexsurv", "tidyverse", 'patchwork', 'coxme')
+
+for(pacote in pacotes){
+  if(!require(pacote, character.only = TRUE)){
+    install.packages(pacote,)
+    require(pacote, character.only = TRUE)
+  }
+}
+
+options(OutDec = ",")
+
+```
+
+# Dados
+
+```{r}
+data_ICESP <- read.csv("../1. Dados/Dados_ICESP.csv")
+data_ICESP <- data_ICESP %>% 
+  mutate(ID = as.numeric(substr(data_ICESP$idpac,5,9)),
+         Hospital = case_when(substr(idpac, 3,3) == "1" ~ "ICESP", TRUE ~ "Barretos"),
+         hist_cirurgia = case_when(cirurgia == 'Sim' ~ tipo_cirurgia, TRUE ~ 'Sem cirurgia'),
+         hist_radioterapia = case_when(radioterapia == 'Sim' ~ tipo_radioterapia, TRUE ~ 'Sem radioterapia'),
+         hist_quimioterapia = case_when(quimioterapia == 'Sim' ~ tipo_quimioterapia, TRUE ~ 'Sem quimioterapia'),
+         idade = as.integer(idade)) 
+data_ICESP <- data_ICESP %>%
+  select(idpac, tempo, delta, QV_0 = QV.0, QV_cat = QV.0Cat, sexo, extensao_cancer, cirurgia, quimioterapia, capac_func_ecog, SAPS3, SAPS3cat, imc, imc_cat, hospit_antes_uti, idade) %>% 
+  filter(tempo != 0)
+
+data_ICESP %>% glimpse() 
+
+summary(data_ICESP)
+```
+
+# Análise derscritiva {.tabset}
+
+Foi realizada a análise descritiva das variáveis consideradas no estudo de acordo com o seguinte critério:
+
+  - variáveis discretas: Teste log-rank, kaplan meyer e taxa de falha acumulada
+  - variáveis contínuas: distribuição dos dados e padronização quando necessário, contribuição para o log da razão das taxas de falhas contra a variável e em alguns casos categorização da variável e análise considerando caso discreto.
+
+## Tempo
+
+```{r}
+fit_km <- survfit(Surv(tempo, delta) ~ 1, data = data_ICESP)
+print(fit_km, print.rmean = TRUE) # Tempo mediano
+
+km_dados <- ggsurvplot(fit_km, risk.table = FALSE, title = "", ylab = "Probabilidade de sobrevivência", legend='none', xlab="dias", censor = T) # KM dos dados
+
+km_dados$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/km_geral.pdf", plot = km_dados$plot, width = 6, height = 5, dpi = 300)
+
+#ggsurvplot(fit_km, fun="cumhaz",  title="Taxa de falha acumulada", legend='none', xlab="dias") # Taxa de falha acumulada dos dados
+
+```
+
+```{r}
+# Indivíduos com censura durante o acompanhamento
+data_ICESP %>% 
+  filter(delta == 0) %>%
+  group_by(tempo>= 700) %>% 
+  summarise(n = n())
+
+
+data_ICESP %>% filter(delta == 0 & tempo < 700) %>% select(tempo)
+```
+
+
+## QV.0
+
+Em alguns estudos utilizaram os valores entre 0 e 1 como citado por Raony Cersar (2013) em outros não comentaram sobre, no nosso caso utilizaremos os valores originais.
+
+```{r}
+quantile(data_ICESP$QV_0, probs = c(0,1/3,2/3,1), na.rm = T)
+
+fit_km <- survfit(Surv(tempo, delta) ~ QV, data = data_ICESP %>% mutate(QV = case_when(QV_0 <= 0.23 ~ "[-0.594,0.23)",
+                                                                                       QV_0 <= 0.78 ~ "[0.23,0.78)",
+                                                                                       .default = "[0.78,1]")))
+print(fit_km, print.rmean = TRUE)
+
+km_QV0 <- ggsurvplot(fit_km, ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T, pval = T, legend.title = "Qualidade de vida", legend.labs = c("[-0.594,0.23)", "[0.23,0.78)", "[0.78,1]"), legend = "right")
+
+km_QV0$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/km_QV0.pdf", plot = km_QV0$plot, width = 6, height = 5, dpi = 300)
+
+#ggsurvplot(fit_km, fun="cumhaz",  title="Taxa de falha acumulada", xlab="dias")
+
+
+```
+
+
+```{r}
+dfs <- c(0, 2, 3, 4, 0)
+
+# Criar uma tabela vazia para juntar os dados
+all_data <- data.frame()
+
+for (df_val in dfs) {
+  fit <- coxph(Surv(tempo, delta) ~ pspline(QV_0, df = df_val), data = data_ICESP)
+  plot_data <- as.data.frame(termplot(fit, se = TRUE, plot = FALSE)$QV_0)
+  plot_data$df <- paste0("df = ", df_val)
+  all_data <- bind_rows(all_data, plot_data)
+}
+
+all_data$df <- factor(all_data$df, levels = c("df = 2", "df = 3", "df = 4", "df = 0"))
+
+# Plot com facet_wrap
+plot_funcional <- ggplot(all_data, aes(x = x, y = y)) +
+  geom_line() +
+  geom_ribbon(aes(ymin = y - se, ymax = y + se), alpha = 0.2) +
+  facet_wrap(~df, labeller = labeller(df = c( "df = 2" = "Spline com df = 2",
+                                              "df = 3" = "Spline com df = 3",
+                                              "df = 4" = "Spline com df = 4",
+                                              "df = 0" = "Spline com AIC maximizado"))) +
+  labs(x = "Qualidade de vida",
+       y = "Efeito estimado da qualidade de vida no modelo de Cox") +
+  theme_minimal() 
+
+plot_funcional
+
+ggsave("../../Vitor Mestrado/6. Imagens/funcional_QV0.pdf", plot = plot_funcional, width = 6, height = 5, dpi = 300)
+
+```
+
+
+## sexo
+
+```{r}
+fit_km <- survfit(Surv(tempo, delta) ~ sexo, data = data_ICESP)
+survdiff(Surv(tempo, delta) ~ sexo, data = data_ICESP, rho = 0)
+
+km_sexo <- ggsurvplot(fit_km, ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T, pval = T, legend.title = "Sexo", legend.labs = c("F", "M"), legend = "right")
+
+km_sexo$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/km_sexo.pdf", plot = km_sexo$plot, width = 6, height = 5, dpi = 300)
+
+#ggsurvplot(fit_km, fun="cumhaz",  title="Taxa de falha acumulada", xlab="dias")
+
+```
+
+## extensao_cancer
+
+```{r}
+fit_km <- survfit(Surv(tempo, delta) ~ extensao_cancer, data = data_ICESP)
+print(fit_km, print.rmean = TRUE)
+
+km_extensao <- ggsurvplot(fit_km, ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T, legend.title = "Extensão do câncer", legend.labs = c("Leucemia", "Limitado", "Localmente avançado", "Metástase"), legend = "right")
+
+km_extensao$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/km_extensao.pdf", plot = km_extensao$plot, width = 6, height = 5, dpi = 300)
+
+```
+
+Como existem poucos indivíduos com a categoria leucemia e a curva é semelhante a de metástase, vamos juntar as duas categorias
+
+```{r}
+data_ICESP <- data_ICESP %>%
+  mutate(extensao_cancer = case_when(extensao_cancer == "Limitado" ~ "Limitado",
+                                     extensao_cancer == "Localmente avancado" ~ "Localmente avancado",
+                                     TRUE ~ "metastase/leucemia"))
+
+
+fit_km <- survfit(Surv(tempo, delta) ~ extensao_cancer, data = data_ICESP)
+print(fit_km, print.rmean = TRUE)
+
+km_extensao <- ggsurvplot(fit_km, ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T, pval = T, legend.title = "Extensão do câncer", legend.labs = c("Limitado", "Localmente avançado", "Leucemia/Metástase"), legend = "right")
+
+km_extensao$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/km_extensao2.pdf", plot = km_extensao$plot, width = 6, height = 5, dpi = 300)
+
+```
+
+## cirurgia
+
+```{r}
+
+fit_km <- survfit(Surv(tempo, delta) ~ cirurgia, data = data_ICESP)
+print(fit_km, print.rmean = TRUE)
+
+km_cirurgia <- ggsurvplot(fit_km, ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T, pval = T, legend.title = "Cirurgia", legend.labs = c("Não", "Sim"), legend = "right")
+
+km_cirurgia$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/km_cirurgia.pdf", plot = km_cirurgia$plot, width = 6, height = 5, dpi = 300)
+
+# ggsurvplot(fit_km, fun="cumhaz",  title="Taxa de falha acumulada", legend='left', xlab="dias")
+
+```
+
+## quimioterapia
+
+```{r}
+
+fit_km <- survfit(Surv(tempo, delta) ~ quimioterapia, data = data_ICESP)
+print(fit_km, print.rmean = TRUE)
+
+km_quimio <- ggsurvplot(fit_km, ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T, pval = T, legend.title = "Quimioterapia", legend.labs = c("Não", "Sim"), legend = "right")
+
+km_quimio$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/km_quimio.pdf", plot = km_quimio$plot, width = 6, height = 5, dpi = 300)
+
+#ggsurvplot(fit_km, fun="cumhaz",  title="Taxa de falha acumulada", legend='left', xlab="dias")
+
+```
+
+## capac_func_ecog
+
+```{r}
+
+fit_km <- survfit(Surv(tempo, delta) ~ capac_func_ecog, data = data_ICESP)
+print(fit_km, print.rmean = TRUE)
+
+cumhaz <- ggsurvplot(fit_km, fun="cumhaz",  ylab = "Taxa de falha acumulada", legend='right', xlab="dias", legend.title = "Capacidade Funcional", legend.labs = c(0,1,2,3,4))
+
+cumhaz$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/cumhaz_ecog.pdf", plot = cumhaz$plot, width = 6, height = 5, dpi = 300)
+
+```
+
+## SAPS3
+
+```{r} 
+data_ICESP <- data_ICESP %>% mutate(SAPS3cat2 = case_when(SAPS3 > median(SAPS3) ~ 'Alta', .default = 'Baixa'))
+
+fit_km <- survfit(Surv(tempo, delta) ~ SAPS3cat2, data = data_ICESP)
+print(fit_km, print.rmean = TRUE)
+
+km_SAPS3 <- ggsurvplot(fit_km, ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T, pval = T, legend.title = "Probabilidade de obito", legend.labs = c("Alta", "Baixa"), legend = "right")
+
+km_SAPS3$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/km_SAPS3.pdf", plot = km_SAPS3$plot, width = 6, height = 5, dpi = 300)
+
+#ggsurvplot(fit_km, fun="cumhaz",  title="Taxa de falha acumulada", legend='left', xlab="dias")
+
+```
+
+
+```{r}
+#Forma funcional IMC
+dfs <- c(0, 2, 3, 4, 0)
+
+all_data <- data.frame()
+
+for (df_val in dfs) {
+  fit <- coxph(Surv(tempo, delta) ~ pspline(SAPS3, df = df_val), data = data_ICESP)
+  plot_data <- as.data.frame(termplot(fit, se = TRUE, plot = FALSE)$SAPS3)
+  plot_data$df <- paste0("df = ", df_val)
+  all_data <- bind_rows(all_data, plot_data)
+}
+
+all_data$df <- factor(all_data$df, levels = c("df = 2", "df = 3", "df = 4", "df = 0"))
+
+# Plot com facet_wrap
+
+plot_funcional <- ggplot(all_data, aes(x = x, y = y)) +
+  geom_line() +
+  geom_ribbon(aes(ymin = y - se, ymax = y + se), alpha = 0.2) +
+  facet_wrap(~df, labeller = labeller(df = c( "df = 2" = "Spline com df = 2",
+                                              "df = 3" = "Spline com df = 3",
+                                              "df = 4" = "Spline com df = 4",
+                                              "df = 0" = "Spline com AIC maximizado"))) +
+  labs(x = "SAPS3",
+       y = "Efeito estimado do SAPS3 no modelo de Cox") +
+  theme_minimal() 
+
+plot_funcional
+
+ggsave("../../Vitor Mestrado/6. Imagens/funcional_SAPS3.pdf", plot = plot_funcional, width = 6, height = 5, dpi = 300)
+```
+
+
+## imc
+
+```{r}
+# KM do IMC categorizado por tercil
+
+quantile(data_ICESP$imc, probs = c(0,1/3,2/3,1), na.rm = T)
+
+fit_km <- survfit(Surv(tempo, delta) ~ IMC, data = data_ICESP %>% mutate(IMC = case_when(imc <= 21.6 ~ "1. menor que 21.6",
+                                                                                       imc <= 25.8 ~ "2. de 21.6 a 25.8",
+                                                                                       .default = "3. Maior que 25.8")))
+print(fit_km, print.rmean = TRUE)
+
+ggsurvplot(fit_km, risk.table = F, title = "Kaplan - Meier dos dados", ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T)
+
+#ggsurvplot(fit_km, fun="cumhaz",  title="Taxa de falha acumulada", legend='none', xlab="dias")
+
+```
+
+
+```{r}
+#Forma funcional IMC
+dfs <- c(0, 2, 3, 4, 0)
+
+all_data <- data.frame()
+
+for (df_val in dfs) {
+  fit <- coxph(Surv(tempo, delta) ~ pspline(imc, df = df_val), data = data_ICESP)
+  plot_data <- as.data.frame(termplot(fit, se = TRUE, plot = FALSE)$imc)
+  plot_data$df <- paste0("df = ", df_val)
+  all_data <- bind_rows(all_data, plot_data)
+}
+
+all_data$df <- factor(all_data$df, levels = c("df = 2", "df = 3", "df = 4", "df = 0"))
+
+# Plot com facet_wrap
+
+plot_funcional <- ggplot(all_data, aes(x = x, y = y)) +
+  geom_line() +
+  geom_ribbon(aes(ymin = y - se, ymax = y + se), alpha = 0.2) +
+  facet_wrap(~df, labeller = labeller(df = c( "df = 2" = "Spline com df = 2",
+                                              "df = 3" = "Spline com df = 3",
+                                              "df = 4" = "Spline com df = 4",
+                                              "df = 0" = "Spline com AIC maximizado"))) +
+  labs(x = "IMC",
+       y = "Efeito estimado do IMC no modelo de Cox") +
+  theme_minimal() 
+
+plot_funcional
+
+ggsave("../../Vitor Mestrado/6. Imagens/funcional_imc.pdf", plot = plot_funcional, width = 6, height = 5, dpi = 300)
+```
+
+## hospit_antes_uti
+
+```{r}
+
+summary(data_ICESP$hospit_antes_uti)
+
+p1 <- data_ICESP %>%
+  ggplot(aes(x = hospit_antes_uti)) +
+  geom_histogram(binwidth = 1, fill = "gray80", color = "black", alpha = 0.8) +
+  labs(
+    x = "Dias de hospitalização antes da UTI",
+    y = "Frequência"
+  ) +
+  theme_minimal(base_size = 12)
+
+# Histograma com zoom (0 a 50 dias)
+p2 <- data_ICESP %>%
+  filter(hospit_antes_uti <= 50) %>%
+  ggplot(aes(x = hospit_antes_uti)) +
+  geom_histogram(binwidth = 1, fill = "gray80", color = "black", alpha = 0.8) +
+  labs(title = "Zoom: 0 a 50 dias", x = NULL, y = NULL) +
+  theme_minimal(base_size = 10) +
+  theme(
+    plot.title = element_text(size = 10, hjust = 0.5),
+    axis.text = element_text(size = 7),
+    panel.border = element_rect(color = "black", fill = "NA"),
+    panel.background = element_rect(fill = "white", color = NA)
+  )
+
+# Inserindo o zoom no canto superior direito com patchwork
+
+final_plot <- p1 + inset_element(p2, left = 0.4, bottom = 0.4, right = 0.98, top = 0.98)
+
+ggsave("../../Vitor Mestrado/6. Imagens/hist_hospit.pdf", plot = final_plot, width = 8, height = 6, dpi = 300)
+
+final_plot
+
+```
+
+
+```{r}
+quantile(data_ICESP$hospit_antes_uti, probs = c(0,1/3,2/3,1))
+
+data_ICESP <- data_ICESP %>% 
+  mutate(hospit_antes_uti_cat = case_when(hospit_antes_uti == 0 ~ '0 ou 1',
+                                          hospit_antes_uti == 1 ~ '0 ou 1',
+                                          .default = '2+'))
+
+fit_km <- survfit(Surv(tempo, delta) ~ hospit_antes_uti_cat, data = data_ICESP)
+print(fit_km, print.rmean = TRUE)
+
+km_hospit <- ggsurvplot(fit_km, ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T, legend.title = "Tempo de hospitalização", legend.labs = c("0 ou 1", "2+"), legend = "right")
+
+km_hospit$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/km_hospit.pdf", plot = km_hospit$plot, width = 6, height = 5, dpi = 300)
+
+#ggsurvplot(fit_km, fun="cumhaz",  title="Taxa de falha acumulada", legend='none', xlab="dias")
+```
+
+
+```{r}
+quantile(data_ICESP$hospit_antes_uti, probs = c(0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9))
+
+#cumsum(prop.table(table(data_ICESP$hospit_antes_uti)))
+
+table(data_ICESP$cirurgia, data_ICESP$hospit_antes_uti_cat) %>% 
+  prop.table(margin = 2)
+
+table(data_ICESP$quimioterapia, data_ICESP$hospit_antes_uti_cat) %>% 
+  prop.table(margin = 2)
+```
+
+
+## idade
+
+```{r}
+# KM idade em tercil
+
+quantile(data_ICESP$idade, probs = c(0,1/3,2/3,1), na.rm = T)
+
+fit_km <- survfit(Surv(tempo, delta) ~ IDADE, data = data_ICESP %>% mutate(IDADE = case_when(idade <= 57 ~ "[16,57)",
+                                                                                       idade <= 68 ~ "[57,68)",
+                                                                                       .default = "[68,91]")))
+print(fit_km, print.rmean = TRUE)
+
+ggsurvplot(fit_km, risk.table = F, title = "Kaplan - Meier dos dados", ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T, pval = T)
+
+#ggsurvplot(fit_km, fun="cumhaz",  title="Taxa de falha acumulada", legend='none', xlab="dias")
+
+```
+
+
+```{r}
+#Forma funcional idade
+dfs <- c(0, 2, 3, 4, 0)
+
+all_data <- data.frame()
+
+for (df_val in dfs) {
+  fit <- coxph(Surv(tempo, delta) ~ pspline(idade, df = df_val), data = data_ICESP)
+  plot_data <- as.data.frame(termplot(fit, se = TRUE, plot = FALSE)$idade)
+  plot_data$df <- paste0("df = ", df_val)
+  all_data <- bind_rows(all_data, plot_data)
+}
+
+all_data$df <- factor(all_data$df, levels = c("df = 2", "df = 3", "df = 4", "df = 0"))
+
+# Plot com facet_wrap
+ggplot(all_data, aes(x = x, y = y)) +
+  geom_line() +
+  geom_ribbon(aes(ymin = y - se, ymax = y + se), alpha = 0.2) +
+  facet_wrap(~df, labeller = labeller(df = c( "df = 2" = "Spline com 2 graus de liberdade",
+                                              "df = 3" = "Spline com 3 graus de liberdade",
+                                              "df = 4" = "Spline com 4 graus de liberdade",
+                                              "df = 0" = "Spline com AIC maximizado"))) +
+  labs(x = "idade",
+       y = "Log da taxa de falha") +
+  theme_minimal()
+```
+
+
+```{r}
+
+fit_km <- survfit(Surv(tempo, delta) ~ idade_cat, data = data_ICESP %>% mutate(idade_cat = case_when(idade >= 60 ~ 'Idoso', .default = 'Jovem')))
+
+survdiff(Surv(tempo, delta) ~ idade_cat, data = data_ICESP %>% mutate(idade_cat = case_when(idade >= 60 ~ 'Idoso', .default = 'Jovem')), rho = 0)
+
+km_idade <- ggsurvplot(fit_km, ylab = "Probabilidade de sobrevivência", xlab="dias", censor = T, pval = T, legend.title = "Idade", legend.labs = c("Idoso", "Joven/Adulto"), legend = "right")
+
+km_idade$plot
+
+ggsave("../../Vitor Mestrado/6. Imagens/km_idade.pdf", plot = km_idade$plot, width = 6, height = 5, dpi = 300)
+
+ggsurvplot(fit_km, fun="cumhaz",  title="Taxa de falha acumulada", legend='none', xlab="dias")
+
+```
+
+
+# Modelagem {.tabset}
+
+Para ajustar os modelos seguimos dois processos
+
+  1°- Ajustamos o modelo completo e vamos retirando as variáveis com maior p valor
+  2°- Retiramos as variáveis com quebra da suposição de proporcionalidades em seguia repetimos o 1° passo.
+  
+```{r}
+data_ICESP %>% filter(tempo == 0) %>% select(idpac, tempo, delta)
+```
+
+
+```{r}
+df <-  data_ICESP %>%
+  mutate(idade_cat = case_when(idade >= 60 ~ 'Idoso', 
+                               .default = 'Jovem/Adulto'))
+
+df %>% glimpse()
+```
+
+
+## Modelo completo
+
+```{r}
+fit.cox.completo = coxph(Surv(tempo, delta) ~ QV_0 + sexo + extensao_cancer + cirurgia + quimioterapia + capac_func_ecog + SAPS3 + imc + hospit_antes_uti_cat + idade_cat, data = df )
+summary(fit.cox.completo, conf.int = F)
+AIC(fit.cox.completo)
+BIC(fit.cox.completo)
+```
+
+### Suposição de proporcionalidade
+
+```{r, fig.width=15, fig.height=15, fig.fullwidth=TRUE}
+cox.zph(fit.cox.completo)
+#ggcoxzph(cox.zph(fit.cox.completo))
+```
+
+
+### Comentarios
+
+ - cirurgia: A variável cirurgia quebra a hipótese de proporcionalidade
+ - SAPS3: A variável SAPS3 quebra a hipótese de proporcionalidade
+
+## Modelo final
+
+```{r}
+fit.cox.final = coxph(Surv(tempo, delta) ~ sexo + capac_func_ecog + SAPS3 + imc + hospit_antes_uti_cat + idade_cat, data = df)
+summary(fit.cox.final, conf.int = F)
+AIC(fit.cox.final)
+BIC(fit.cox.final)
+```
+
+### Suposição de proporcionalidade
+
+```{r,  fig.width=15, fig.height=15, fig.fullwidth=TRUE}
+zph <- cox.zph(fit.cox.final)
+zph
+rownames(zph$table) <- c("Sexo", "capac_func_ecog", "SAPS3", "IMC", "hospit_antes_uti_cat", "idade_cat", "GLOBAL")
+
+#pdf("../../Vitor Mestrado/6. Imagens/resid_modelo_final.pdf", width = 15, height = 15)
+g <- ggcoxzph(zph) + labs(x = "Dias")
+
+g <- list(
+  g$`1` + labs(x = "Tempo (dias)", y = "Resíduo de Schoenfeld para sexo"),
+  g$`2` + labs(x = "Tempo (dias)", y = "Resíduo de Schoenfeld para capac_func_ecog"),
+  g$`3` + labs(x = "Tempo (dias)", y = "Resíduo de Schoenfeld para SAPS3"),
+  g$`4` + labs(x = "Tempo (dias)", y = "Resíduo de Schoenfeld para IMC"),
+  g$`5` + labs(x = "Tempo (dias)", y = "Resíduo de Schoenfeld para hospit_antes_uti"),
+  g$`6` + labs(x = "Tempo (dias)", y = "Resíduo de Schoenfeld para idade_cat")
+)
+
+
+combined <- wrap_plots(g, nrow = 3, ncol = 2)
+
+combined
+
+ggsave("../../Vitor Mestrado/6. Imagens/resid_modelo_final.pdf", plot = combined, width = 10, height = 12, dpi = 300)
+```
+
+### Forma Funcional
+
+```{r}
+#Forma funcional
+dfs <- c(0, 2, 3, 4, 0)
+
+# IMC -------------------------------------
+
+all_data <- data.frame()
+
+for (df_val in dfs) {
+  fit <- coxph(Surv(tempo, delta) ~ sexo + capac_func_ecog + SAPS3 + pspline(imc, df = df_val) + hospit_antes_uti_cat + idade_cat, data = df)
+  plot_data <- as.data.frame(termplot(fit, se = TRUE, terms = 4, plot = FALSE)$imc)
+  plot_data$df <- paste0("df = ", df_val)
+  all_data <- bind_rows(all_data, plot_data)
+}
+
+all_data$df <- factor(all_data$df, levels = c("df = 2", "df = 3", "df = 4", "df = 0"))
+
+# Plot com facet_wrap
+plot_funcional <- ggplot(all_data, aes(x = x, y = y)) +
+  geom_line() +
+  geom_ribbon(aes(ymin = y - se, ymax = y + se), alpha = 0.2) +
+  facet_wrap(~df, labeller = labeller(df = c( "df = 2" = "Spline com df = 2",
+                                              "df = 3" = "Spline com df = 3",
+                                              "df = 4" = "Spline com df = 4",
+                                              "df = 0" = "Spline com AIC maximizado"))) +
+  labs(
+    x = "IMC",
+    y = "Efeito estimado do IMC no modelo de Cox"
+  ) +
+  theme_minimal() 
+
+plot_funcional
+
+ggsave("../../Vitor Mestrado/6. Imagens/modelo_final_funcional_imc.pdf", plot = plot_funcional, width = 6, height = 5, dpi = 300)
+
+
+
+# SAPS3 -------------------------------------
+
+all_data <- data.frame()
+
+for (df_val in dfs) {
+  fit <- coxph(Surv(tempo, delta) ~ sexo + capac_func_ecog + imc + pspline(SAPS3, df = df_val) + hospit_antes_uti_cat + idade_cat, data = df)
+  plot_data <- as.data.frame(termplot(fit, se = TRUE, terms = 4, plot = FALSE)$SAPS3)
+  plot_data$df <- paste0("df = ", df_val)
+  all_data <- bind_rows(all_data, plot_data)
+}
+
+all_data$df <- factor(all_data$df, levels = c("df = 2", "df = 3", "df = 4", "df = 0"))
+
+# Plot com facet_wrap
+plot_funcional <- ggplot(all_data, aes(x = x, y = y)) +
+  geom_line() +
+  geom_ribbon(aes(ymin = y - se, ymax = y + se), alpha = 0.2) +
+  facet_wrap(~df, labeller = labeller(df = c( "df = 2" = "Spline com df = 2",
+                                              "df = 3" = "Spline com df = 3",
+                                              "df = 4" = "Spline com df = 4",
+                                              "df = 0" = "Spline com AIC maximizado"))) +
+  labs(x = "SAPS3",
+       y = "Efeito estimado do SAPS3 no modelo de Cox") +
+  theme_minimal() 
+
+plot_funcional
+
+ggsave("../../Vitor Mestrado/6. Imagens/modelo_final_funcional_SAPS3.pdf", plot = plot_funcional, width = 6, height = 5, dpi = 300)
+
+```
+
+## Modelo final com ponto de troca
+
+```{r}
+fit.cox.segmented <- segmented(fit.cox.final, seg.Z = ~imc, psi = 25)
+summary(fit.cox.segmented)
+AIC(fit.cox.segmented)
+BIC(fit.cox.segmented)
+fit.cox.segmented$psi
+
+```
+
+### Suposição de proporcionalidade
+
+```{r, fig.width=15, fig.height=15, fig.fullwidth=TRUE}
+cox.zph(fit.cox.segmented)
+#ggcoxzph(cox.zph(fit.cox.segmented))
+```
+
+### Comparação dos ajustes
+
+```{r, fig.width=10}
+
+# Dados Padrão
+n_df <-  df %>% filter(if_all(names(fit.cox.segmented$assign)[0:(length(names(fit.cox.segmented$assign))-2)], ~!is.na(.x)))
+
+# Predição modelo segmentado
+pred <- predict(fit.cox.segmented, type = 'terms')
+
+x <- n_df$imc
+y_seg <- pred[,"imc"] + pred[,"U1.imc"]
+
+dados_plot <- data.frame(imc = x,
+                         contrib_segmentado = y_seg) %>%
+  arrange(imc)
+
+# dados do modelo com spline
+
+fit_cox_spline <- coxph(Surv(tempo, delta) ~ sexo + capac_func_ecog + SAPS3 + pspline(imc, df=0) + hospit_antes_uti_cat + idade_cat, data = n_df)
+
+temp_spline <- termplot(fit_cox_spline, se = TRUE, plot = FALSE, terms = 4)
+
+dados_spline <- data.frame(imc = temp_spline$imc$x,
+                           contrib_spline = temp_spline$imc$y)
+
+# dados do modelo linear
+temp_linear <- termplot(fit.cox.final, se = FALSE, plot = FALSE, terms = "imc")
+
+dados_linear <- data.frame(
+  imc = temp_linear$imc$x,
+  contrib_linear = temp_linear$imc$y,
+  LS = temp_spline$imc$y + 1.96 * temp_spline$imc$se,
+  LI = temp_spline$imc$y - 1.96 * temp_spline$imc$se)
+
+# dados completos
+dados_todos <- left_join(dados_plot, dados_spline, by = "imc") %>%
+  left_join(dados_linear, by = "imc")
+
+# Gráfico com ggplot2
+plot_comparacao <- ggplot(dados_todos, aes(x = imc)) +
+  geom_ribbon(aes(ymin = LI, ymax = LS), fill = "lightblue", alpha = 0.3) +
+  geom_line(aes(y = contrib_segmentado, color = "Segmentado"), linewidth = 1) +
+  geom_line(aes(y = contrib_spline, color = "Spline"), linewidth = 1, linetype = "dashed") +
+  geom_line(aes(y = contrib_linear, color = "Linear"), linewidth = 1, linetype = "dotdash") +
+  scale_color_manual(values = c("Segmentado" = "darkgreen", "Spline" = "blue", "Linear" = "red")) +
+  labs(x = "IMC",
+       y = "Efeito estimado do IMC no modelo de Cox",
+       color = "Modelo") +
+  theme_minimal()
+
+plot_comparacao
+
+ggsave("../../Vitor Mestrado/6. Imagens/comparacao_modelo_final.pdf", plot = plot_comparacao, width = 6, height = 5, dpi = 300)
+
+
+AIC(fit_cox_spline)
+
+```
+
+### Modelo com inclinação a direita nula
+
+Uma dúvida que surge é se podemos considerar que o valor é 0 após o ponto de troca e para testar essa hipotese é necessário inverter a ordem da covariável IMC. Dessa forma, se -IMC tiver coeficiente nulo a esquerda é equivalente a IMC ter coeficiente nulo a direita
+
+#### Testando inclinação a direita nula
+
+```{r}
+fit.cox.final.direita = coxph(Surv(tempo, delta) ~ sexo + capac_func_ecog + SAPS3 + imc2 + hospit_antes_uti_cat + idade_cat, data = df %>% mutate(imc2 = -imc))
+fit.cox.segmented.direita <- segmented(fit.cox.final.direita, seg.Z = ~imc2, psi = -25)
+summary(fit.cox.segmented.direita, conf.int = F)
+```
+
+O teste indica que o coeficiente a direita é nulo.
+
+#### Estimativas
+
+```{r}
+fit.cox.final.direita <- update(fit.cox.final.direita, .~.-imc2)
+fit.cox.segmented.direita <- update(fit.cox.segmented.direita)
+summary(fit.cox.segmented.direita)
+slope(fit.cox.segmented.direita, rev.sgn = T)
+fit.cox.segmented.direita$psi
+AIC(fit.cox.segmented.direita)
+```
+
+#### Comparação dos ajustes
+
+```{r}
+# Dados Padrão
+n_df <- df %>% filter(if_all(names(fit.cox.segmented$assign)[0:(length(names(fit.cox.segmented$assign))-2)], ~!is.na(.x)))
+
+# Predição modelo segmentado
+
+pred <- predict(fit.cox.segmented.direita, type = 'terms')
+
+x <- n_df$imc
+y_seg <- pred[,"U1.imc2"]
+
+dados_plot <- data.frame(imc = x,
+                         contrib_segmentado = y_seg) %>%
+  arrange(imc)
+
+# dados do modelo com spline
+
+fit_cox_spline <- coxph(Surv(tempo, delta) ~ sexo + capac_func_ecog + SAPS3 + pspline(imc, df=0) + hospit_antes_uti_cat + idade_cat, data = n_df)
+
+temp_spline <- termplot(fit_cox_spline, se = TRUE, plot = FALSE, terms = 4)
+dados_spline <- data.frame(imc = temp_spline$imc$x,
+                           contrib_spline = temp_spline$imc$y)
+
+# dados do modelo linear
+temp_linear <- termplot(fit.cox.final, se = FALSE, plot = FALSE, terms = "imc")
+dados_linear <- data.frame(
+  imc = temp_linear$imc$x,
+  contrib_linear = temp_linear$imc$y,
+  LS = temp_spline$imc$y + 1.96 * temp_spline$imc$se,
+  LI = temp_spline$imc$y - 1.96 * temp_spline$imc$se)
+
+# dados completos
+dados_todos <- left_join(dados_plot, dados_spline, by = "imc") %>%
+  left_join(dados_linear, by = "imc")
+
+# Gráfico com ggplot2
+plot_comparacao <- ggplot(dados_todos, aes(x = imc)) +
+  geom_ribbon(aes(ymin = LI, ymax = LS), fill = "lightblue", alpha = 0.3) +
+  geom_line(aes(y = contrib_segmentado, color = "Ponto de troca nulo"), linewidth = 1) +
+  geom_line(aes(y = contrib_spline, color = "Spline"), linewidth = 1, linetype = "dashed") +
+  geom_line(aes(y = contrib_linear, color = "Linear"), linewidth = 1, linetype = "dotdash") +
+  scale_color_manual(values = c("Ponto de troca nulo" = "darkgreen", "Spline" = "blue", "Linear" = "red")) +
+  labs(x = "IMC",
+       y = "Efeito estimado do IMC no modelo de Cox",
+       color = "Modelo") +
+  theme_minimal()
+
+plot_comparacao
+
+ggsave("../../Vitor Mestrado/6. Imagens/comparacao_modelo_final_nulo.pdf", plot = plot_comparacao, width = 6, height = 5, dpi = 300)
+
+AIC(fit_cox_spline)
+
+```
+
+
+## Modelo estratificado completo
+
+```{r}
+fit.cox.strata.completo = coxph(Surv(tempo, delta) ~ QV_0 + sexo + extensao_cancer + cirurgia + quimioterapia + capac_func_ecog + imc + hospit_antes_uti_cat + idade_cat + strata(SAPS3cat2), data = df )
+summary(fit.cox.strata.completo, conf.int = F)
+AIC(fit.cox.strata.completo)
+BIC(fit.cox.strata.completo)
+```
+
+### Suposição de proporcionalidade
+
+```{r, fig.width=15, fig.height=15, fig.fullwidth=TRUE}
+cox.zph(fit.cox.strata.completo)
+#ggcoxzph(cox.zph(fit.cox.strata.completo))
+```
+
+## Modelo estratificado final
+
+```{r}
+fit.cox.strata.final = coxph(Surv(tempo, delta) ~ sexo + extensao_cancer + cirurgia + capac_func_ecog + imc + hospit_antes_uti_cat + strata(SAPS3cat2) , data = df )
+summary(fit.cox.strata.final, conf.int = F)
+AIC(fit.cox.strata.final)
+BIC(fit.cox.strata.final)
+
+#sexo + extensao_cancer + capc_func_ecog + imc + hospit_antes_uti_cat + idade_cat
+```
+
+### Suposição de proporcionalidade
+
+```{r, fig.width=15, fig.height=15, fig.fullwidth=TRUE}
+cox.zph(fit.cox.strata.final)
+#ggcoxzph(cox.zph(fit.cox.strata.final))
+```
+### Forma funcional
+
+```{r}
+#Forma funcional
+dfs <- c(0, 2, 3, 4, 0)
+
+# IMC -------------------------------------
+
+all_data <- data.frame()
+
+for (df_val in dfs) {
+  fit <- coxph(Surv(tempo, delta) ~ sexo + extensao_cancer + cirurgia + capac_func_ecog + pspline(imc, df = df_val) + hospit_antes_uti_cat + strata(SAPS3cat2), data = df)
+  plot_data <- as.data.frame(termplot(fit, se = TRUE, terms = 5, plot = FALSE)$imc)
+  plot_data$df <- paste0("df = ", df_val)
+  all_data <- bind_rows(all_data, plot_data)
+}
+
+all_data$df <- factor(all_data$df, levels = c("df = 2", "df = 3", "df = 4", "df = 0"))
+
+# Plot com facet_wrap
+plot_funcional <- ggplot(all_data, aes(x = x, y = y)) +
+  geom_line() +
+  geom_ribbon(aes(ymin = y - se, ymax = y + se), alpha = 0.2) +
+  facet_wrap(~df, labeller = labeller(df = c( "df = 2" = "Spline com df = 2",
+                                              "df = 3" = "Spline com df = 3",
+                                              "df = 4" = "Spline com df = 4",
+                                              "df = 0" = "Spline com AIC maximizado"))) +
+  labs(x = "IMC",
+       y = "Efeito estimado do IMC no modelo de Cox") +
+  theme_minimal() 
+
+plot_funcional
+
+ggsave("../../Vitor Mestrado/6. Imagens/modelo_estratificado_final_funcional_imc.pdf", plot = plot_funcional, width = 6, height = 5, dpi = 300)
+
+```
+
+
+## Modelo estratificado final com ponto de troca
+
+```{r}
+fit.cox.strata.segmented <- segmented(fit.cox.strata.final, seg.Z = ~imc, psi = 25)
+summary(fit.cox.strata.segmented)
+AIC(fit.cox.strata.segmented)
+BIC(fit.cox.strata.segmented)
+fit.cox.strata.segmented$psi
+```
+
+### Suposição de proporcionalidade
+
+```{r, fig.width=15, fig.height=15, fig.fullwidth=TRUE}
+cox.zph(fit.cox.strata.segmented)
+#ggcoxzph(cox.zph(fit.cox.strata.segmented))
+```
+
+### Comparação dos ajustes
+
+```{r}
+# Dados Padrão
+n_df <-  df %>% filter(if_all(names(fit.cox.strata.segmented$assign)[0:(length(names(fit.cox.strata.segmented$assign))-2)], ~!is.na(.x)))
+
+# Predição modelo segmentado
+
+pred <- predict(fit.cox.strata.segmented, type = 'terms')
+
+x <- n_df$imc
+y_seg <- pred[,"imc"] + pred[,"U1.imc"]
+
+dados_plot <- data.frame(imc = x,
+                         contrib_segmentado = y_seg) %>%
+  arrange(imc)
+
+# dados do modelo com spline
+
+fit_cox_spline <- coxph(Surv(tempo, delta) ~ sexo + extensao_cancer + cirurgia + capac_func_ecog + pspline(imc, df = 0) + hospit_antes_uti_cat + strata(SAPS3cat2), data = n_df)
+
+temp_spline <- termplot(fit_cox_spline, se = TRUE, plot = FALSE, terms = 5)
+dados_spline <- data.frame(imc = temp_spline$imc$x,
+                           contrib_spline = temp_spline$imc$y)
+
+# dados do modelo linear
+temp_linear <- termplot(fit.cox.strata.final, se = FALSE, plot = FALSE, terms = "imc")
+dados_linear <- data.frame(imc = temp_linear$imc$x,
+                           contrib_linear = temp_linear$imc$y,
+                           LS = temp_spline$imc$y + 1.96 * temp_spline$imc$se,
+                           LI = temp_spline$imc$y - 1.96 * temp_spline$imc$se)
+
+# dados completos
+dados_todos <- left_join(dados_plot, dados_spline, by = "imc") %>%
+  left_join(dados_linear, by = "imc")
+
+# Gráfico com ggplot2
+plot_comparacao <- ggplot(dados_todos, aes(x = imc)) +
+  geom_ribbon(aes(ymin = LI, ymax = LS), fill = "lightblue", alpha = 0.3) +
+  geom_line(aes(y = contrib_segmentado, color = "Segmentado"), linewidth = 1) +
+  geom_line(aes(y = contrib_spline, color = "Spline"), linewidth = 1, linetype = "dashed") +
+  geom_line(aes(y = contrib_linear, color = "Linear"), linewidth = 1, linetype = "dotdash") +
+  scale_color_manual(values = c("Segmentado" = "darkgreen", "Spline" = "blue", "Linear" = "red")) +
+  labs(x = "IMC",
+       y = "Efeito estimado do IMC no modelo de Cox",
+       color = "Modelo") +
+  theme_minimal()
+
+plot_comparacao
+
+ggsave("../../Vitor Mestrado/6. Imagens/comparacao_modelo_estratificado_final.pdf", plot = plot_comparacao, width = 6, height = 5, dpi = 300)
+
+
+AIC(fit_cox_spline)
+```
+
+
+### Modelo com inclinação a direita nula
+
+Novamente surge a dúvida da inclinação ser 0 após o ponto de troca
+
+#### Testando inclinação a direita nula
+
+```{r}
+fit.cox.strata.final.direita = coxph(Surv(tempo, delta) ~  sexo + extensao_cancer + cirurgia + capac_func_ecog + imc2 + hospit_antes_uti_cat + strata(SAPS3cat2), data = df %>% mutate(imc2 = -imc))
+fit.cox.strata.segmented.direita <- segmented(fit.cox.strata.final.direita, seg.Z = ~imc2, psi = -25)
+summary(fit.cox.strata.segmented.direita, conf.int = F)
+```
+
+#### Estimativa
+
+```{r}
+fit.cox.strata.final.direita <- update(fit.cox.strata.final.direita, formula. = .~.-imc2)
+fit.cox.strata.segmented.direita <- update(fit.cox.strata.segmented.direita, formula. = .~.-imc2)
+summary(fit.cox.strata.segmented.direita)
+slope(fit.cox.strata.segmented.direita, rev.sgn = T)
+fit.cox.strata.segmented.direita$psi
+AIC(fit.cox.strata.segmented.direita)
+cox.zph(fit.cox.strata.segmented.direita)
+```
+
+
+#### Comparação dos ajustes
+
+
+```{r}
+# Dados Padrão
+n_df <-  df %>% filter(if_all(names(fit.cox.strata.segmented$assign)[0:(length(names(fit.cox.strata.segmented$assign))-2)], ~!is.na(.x)))
+
+# Predição do modelo segmentado
+
+pred <- predict(fit.cox.strata.segmented.direita, type = 'terms')
+
+x <- n_df$imc
+y_seg <- pred[,"U1.imc2"]
+
+dados_plot <- data.frame(imc = x,
+                         contrib_segmentado = y_seg) %>% arrange(imc)
+
+# dados do modelo com spline
+
+fit_cox_spline <- coxph(Surv(tempo, delta) ~ sexo + extensao_cancer + cirurgia + capac_func_ecog + pspline(imc, df = 0) + hospit_antes_uti_cat + strata(SAPS3cat2), data = n_df)
+
+
+temp_spline <- termplot(fit_cox_spline, se = TRUE, plot = FALSE, terms = 5)
+dados_spline <- data.frame(
+  imc = temp_spline$imc$x,
+  contrib_spline = temp_spline$imc$y
+)
+
+# dados do modelo linear estratificado
+temp_linear <- termplot(fit.cox.strata.final, se = FALSE, plot = FALSE, terms = "imc")
+dados_linear <- data.frame(imc = temp_linear$imc$x,
+                           contrib_linear = temp_linear$imc$y,
+                           LS = temp_spline$imc$y + 1.96 * temp_spline$imc$se,
+                           LI = temp_spline$imc$y - 1.96 * temp_spline$imc$se)
+
+# dados completos
+dados_todos <- left_join(dados_plot, dados_spline, by = "imc") %>%
+  left_join(dados_linear, by = "imc")
+
+# Gráfico com ggplot2
+plot_comparacao <- ggplot(dados_todos, aes(x = imc)) +
+  geom_ribbon(aes(ymin = LI, ymax = LS), fill = "lightblue", alpha = 0.3) +
+  geom_line(aes(y = contrib_segmentado, color = "Ponto de troca nulo"), linewidth = 1) +
+  geom_line(aes(y = contrib_spline, color = "Spline"), linewidth = 1, linetype = "dashed") +
+  geom_line(aes(y = contrib_linear, color = "Linear"), linewidth = 1, linetype = "dotdash") +
+  scale_color_manual(values = c("Ponto de troca nulo" = "darkgreen", "Spline" = "blue", "Linear" = "red")) +
+  labs(x = "IMC",
+       y = "Efeito estimado do IMC no modelo de Cox",
+       color = "Modelo") +
+  theme_minimal()
+
+plot_comparacao
+
+
+ggsave("../../Vitor Mestrado/6. Imagens/comparacao_modelo_estratificado_final_nulo.pdf", plot = plot_comparacao, width = 6, height = 5, dpi = 300)
+
+AIC(fit_cox_spline)
+
+```
+
+
+
+
+
+## Avaliação dos modelos
+
+```{r}
+modelos <- list(Modelo_completo = fit.cox.completo, Modelo_final = fit.cox.final, Modelo_final_segmented = fit.cox.segmented, Modelo_completo_estratificado = fit.cox.strata.completo, Modelo_final_estratificado = fit.cox.strata.final, modelo_final_estratificado_segmented = fit.cox.strata.segmented)
+
+
+cat('\n','------------ AIC --------------','\n')
+
+for (i in 1:length(modelos)) {
+  print(paste(names(modelos)[i], ': ', round(AIC(modelos[[i]]),3)))
+}
+
+cat('\n', ' ------------ BIC --------------', '\n')
+
+for (i in 1:length(modelos)) {
+  print(paste(names(modelos)[i], ': ', round(BIC(modelos[[i]]),3)))
+}
+
+cat('\n', ' ------------ Loglik --------------', '\n')
+
+for (i in 1:length(modelos)) {
+  print(paste(names(modelos)[i], ': ', round(logLik(modelos[[i]]),3)))
+}
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
